@@ -1,3 +1,9 @@
+# Generated with the help of AI
+# AI Model: GPT-6 (Codex; review revisions)
+# Date: 2026-11-30
+# Code reviewed and validated by: Dylan Cirimelli-Low
+# Intent: Connect existing HCS actors with independent state for each IRC link.
+
 """Compose independent, bidirectional CP4 hidden channels.
 
 The application addresses are opaque ByteSeq endpoints.  They may belong to an
@@ -165,9 +171,6 @@ def emit_channel(
         out.metadata.update(tls_name=tls, port=cfg.get("port", srv.get("port")))
 
     elif kind == "iodine":
-        # IODINE-PARAMETERS installs the stream sampler equation, whose
-        # samplerRandom hook is declared by SAMPLER-X.
-        out.load("common/maude/sampler-x.maude", "SAMPLER-X")
         out.load("dns/maude/probabilistic/iodine_dns.maude", "IODINE_DNS")
         left, right = out.address("SendApp"), out.address("RcvApp")
         client, server = out.address("DnsClient"), out.address("DnsServer")
@@ -176,9 +179,12 @@ def emit_channel(
         out.add_actor("SendApp", f"mkSendAppWithStream({left}, {right}, {client_app}, {client}, {2 * stream_id})")
         out.add_actor("RcvApp", f"mkRcvAppWithStream({right}, {left}, {server_app}, {server}, {2 * stream_id + 1})")
         domain = f"'{name.lower()} . 'pwnd . 'com . root"
-        out.add_actor("DnsClient", f"withIodineFragmentLimits(makeWClient({client}, {server}, {domain}, a, 0.0), {query}, {response})")
-        out.add_actor("DnsServer", f"withIodineFragmentLimits(makeWNameServer({server}, 0.0, "
-                      f"< 'pwnd . 'com . root, soa, 360000.0, soaData(360000.0) >), {query}, {response})")
+        out.add_actor("DnsClient", f"makeWClient({client}, {server}, {domain}, a, 0.0)")
+        out.add_actor("DnsServer", f"makeWNameServer({server}, 0.0, "
+                      f"< 'pwnd . 'com . root, soa, 360000.0, soaData(360000.0) >)")
+        for address in (client, server):
+            out.equations += [f"eq maxUpFragmentLenFor({address}) = {query} .",
+                              f"eq maxDownFragmentLenFor({address}) = {response} ."]
         out.start(left, "start", sender=False)
         out.start(right, "start", sender=False)
         out.network_links.append((client, server, client_network, server_network))

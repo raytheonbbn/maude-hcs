@@ -1,3 +1,9 @@
+# Generated with the help of AI
+# AI Model: GPT-6 (Codex; review revisions)
+# Date: 2026-11-30
+# Code reviewed and validated by: Dylan Cirimelli-Low
+# Intent: Generate CP4 experiments using the existing IRC and HCS models.
+
 """Generate executable CP4 IRC/HCS experiments from reference-architecture YAML.
 
 Run ``python -m maude_hcs.generate_cp4 CONFIG --outDir OUTPUT``.  Each client
@@ -78,7 +84,7 @@ class ModelLibrary:
                 if not data.get("states"):
                     raise Cp4ConfigError(f"IRC profile {path} must be a v2 model with states")
                 # Runtime workload stops at the experiment horizon; profile step
-                # limits still apply. All inputs go through cp4Input(client).
+                # limits still apply. Actions go to the existing IRC client.
                 parser = MarkovJsonToMaudeConverter(stem, stem)
                 module, op = stem.upper() + "-MAMODEL-V2", stem + "-ma-v2"
                 self.irc_map[stem] = op
@@ -293,7 +299,7 @@ def generate_experiment(
         return left_ep
 
     for index, link in enumerate(config.links, 1):
-        connection(f"peer{index}", link.channel.type,
+        connection(f"serverLink{index}", link.channel.type,
             server_addrs[link.server_a], server_addrs[link.server_b],
             config.servers[link.server_a].network, config.servers[link.server_b].network,
             link.channel.config, {})
@@ -313,15 +319,16 @@ def generate_experiment(
             rooms, inputs = _csv_workload(csv_path)
             for time, room, payload in inputs:
                 if time <= duration:
-                    events.append(f"[{number(start + time)}, (to cp4Input({addr}) : Cp4ChatInput({quoted(room)}, {quoted(payload)})), 0]")
+                    events.append(f"[{number(start + time)}, (to {addr} : "
+                        f"PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)})), 0]")
         else:
             rooms = list(config.profile_rooms(client.profile))
             _, _, op = library.add("irc", client.profile)
             key = op.removesuffix("-ma-v2")
             user_model = dict(actor=f"ircClient{client.index}WorkloadActor", address=um,
-                              model=op, target=f"cp4Input({addr})")
+                              model=op, target=addr)
             actors.append(ActorDefinition(user_model["actor"],
-                f"mkIrcUMV2Actor({um}, {quoted(key)}, cp4Input({addr}))",
+                f"mkIrcUMV2Actor({um}, {quoted(key)}, {addr})",
                 f"IRC workload for {quoted(client.name)}, profile {quoted(client.profile)} "
                 f"from {quoted(library.catalog[op]['source'])}."))
             events.append(f"[{number(start)}, (to {um} from {um} : burstDelayTO), 0]")
@@ -361,10 +368,12 @@ def generate_experiment(
     if "mastodon" in services:
         actors.append(ActorDefinition("sharedMastodonServerActor", "makeMastodonServer(masSrvAddr)",
             "Shared Mastodon cover service."))
-    sources = [LIB / "irc/irc-cp4-workload.maude", LIB / "irc/irc-session-interface.maude",
+    sources = [LIB / "irc/irc_prob-v2.maude", LIB / "common/maude/irc-action-actor-v2.maude",
+               LIB / "irc/irc-session-interface.maude",
                LIB / "irc/irc-link-interface.maude", LIB / "network/net_prob.maude",
                LIB.parent / "deps/dns_formalization/Maude/dns/probabilistic-model/dns.maude"]
-    modules = ["IRC-CP4-WORKLOAD", "IRC-SESSION-INTERFACE", "IRC-LINK-INTERFACE", "CP4-NETWORK-POLICY", "NETWORK_CONNECTION", "DNS"]
+    modules = ["IRC-V2", "IRC-USER-ACTION-ACTOR-V2", "IRC-SESSION-INTERFACE", "IRC-LINK-INTERFACE",
+               "CP4-NETWORK-POLICY", "NETWORK_CONNECTION", "DNS"]
     for channel in channels:
         sources.extend(channel.source_paths)
         modules.extend(channel.module_names)

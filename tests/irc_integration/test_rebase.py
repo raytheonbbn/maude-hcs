@@ -72,6 +72,56 @@ quit
     assert 'IrcIface ifc1p transforms Pong' in trace
 
 
+@pytest.mark.parametrize("mode", ["session", "legacy-disconnected", "legacy-ready"])
+def test_input_queue_uses_session_endpoints_not_connection_epoch(tmp_path, mode):
+    state, ready = ("connected", "true") if mode == "legacy-ready" else ("disconnected", "false")
+    # Epoch zero before registration; legacy clients deliberately use epoch nine.
+    epoch = 0 if mode == "session" else 9
+    client = f'''< ircCAd1 : IrcClient | thisAddr: ircCAd1, raceboatAddr: ifc1p,
+      userId: "alice", msgCtr: 0, connState: {state}, channelsReady: {ready},
+      pingEpoch: {epoch}, sendQueue: emptySendQueue, writePending: false, droppedMsgCtr: 0 >'''
+    csv_input = ""
+    if mode == "session":
+        client = (f'withIrcSessions({client}, '
+                  'mkIrcSessionEndpoint(ifc1p, ircCAd1, ifs1c1, true, ircCAd1))')
+        csv_input = ('[0.2, (to ircCAd1 : PrivMsgReq(makeIrcChannelName("#chat"), '
+                     'makeIrcUserName(ircCAd1), "CSV text")), 0]')
+    trace = run_maude(tmp_path, f'''sload "{IRC / 'cp4_test_topology.maude'}"
+mod IRC-INPUT-TEST is
+ inc IRC-CP4-TEST-TOPOLOGY .
+ op InputSink : -> ActorType .
+ op captured:_ : Content -> Attribute [ctor] .
+ rl [capture-input]:
+   < A:Address : InputSink | AS:AttributeSet >
+   {{T:Float, (to A:Address from B:Address : C:Content)}}
+ =>
+   < A:Address : InputSink | AS:AttributeSet, captured: C:Content > .
+endm
+set print attribute on .
+rew run({{0.0 | nil}} rCtr(10) ircMonitor {client}
+ < ircCAd2 : InputSink | noneAS > < ifc1p : InputSink | noneAS >
+ [0.1, (to ircCAd1 from ircCAd2 : actionQ((
+   "type" |-> js("roommsg"), "room" |-> js("#chat"), "message_length_bytes" |-> jf(17.0)))), 0]
+ {csv_input}, 1.0) .
+quit
+''')
+    final = trace.split('result Config:', 1)[1]
+    assert final.count('captured: actionR("ok")') == 1
+    assert 'send attempt' not in trace
+    if mode == "session":
+        assert len(re.findall(r'queued\(\s*PrivMsgReq\(', final)) == 2
+        assert '"alice:0:17"' in final and '"CSV text"' in final
+        assert 'msgCtr: 2' in final and 'droppedMsgCtr: 0' in final
+    else:
+        assert 'sendQueue: emptySendQueue' in final and 'msgCtr: 1' in final
+        if mode == "legacy-ready":
+            assert '"alice:0:17"' in final and 'droppedMsgCtr: 0' in final
+            assert 'flushing output messages' in trace
+        else:
+            assert 'PrivMsgReq(' not in final and 'droppedMsgCtr: 1' in final
+            assert 'DROPPED outgoing roommsg' in trace
+
+
 def test_connected_tree_failover_baseline(tmp_path):
     trace = run_maude(
         tmp_path, f'sload "{IRC / "test-irc-failover-baseline.maude"}"\n'

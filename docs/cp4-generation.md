@@ -29,7 +29,11 @@ To use an external testbed checkout, pass its
 resolved from `user_models/<channel>/` beside that YAML. `--user-models-dir`
 overrides this directory. Generation does not require Docker or start the
 external testbed. Running the generated file requires the repository's Maude
-libraries and dependencies.
+libraries and dependencies. Use `dns_formalization` branch `PWND-084-flow_models`
+at commit `838474f8` or later; its sampler hook supplies the RNG stream used by
+the network models. Regenerate older CP4 scenarios after this update:
+the separate workload module and `cp4Input` address wrapper have been removed,
+and generated server-link names now start with `serverLink` instead of `peer`.
 
 ## Generated files
 
@@ -42,11 +46,13 @@ The output directory contains:
 - `models/`: converted Maude user models and their JSON inputs.
 
 The generated scenario names actors by their role, such as `ircClient1Actor`,
-`ircServer1Actor`, `peer2SkyhookClientContentManagerActor`, and
+`ircServer1Actor`, `serverLink2SkyhookClientContentManagerActor`, and
 `client1PrimaryMastodonClientUserModelActor`. Each alias expands to its configured
 actor, keeping the initial state readable. Source mapping comments connect the
 declarations to the YAML clients, servers, and links; runtime addresses and
 endpoint names remain the identifiers used by the manifest and fault events.
+`serverLink` connects two IRC servers; its HCS `Client`/`Server` names identify
+the initiating and receiving protocol roles, not additional IRC chat clients.
 
 Converted models also retain readable source names, such as
 `cp4-irc-irc-13-ma-v2` and `cp4-mastodon-client-mastodon-bidi-ma`. Comments at model
@@ -78,7 +84,7 @@ protocol models for these operations.
 | --- | --- | --- |
 | `obfs` or `obfs4` | Obfs4 | `iat_mode: 0` is supported; other modes are rejected. |
 | `racetunnel` or `webtunnel` | Webtunnel | Uses the TLS name and upgrade path; port is metadata. |
-| `iodine` | Iodine DNS | Query and response bounds configure abstract DNS fragment sizes. |
+| `iodine` | Iodine DNS | Query and response bounds are fixed per DNS endpoint using the existing fragment-length parameters. |
 | `skyhook` | Skyhook over S3 | Uses both user models, bucket names, and separate object streams. |
 | `mastodon` | Bidirectional Mastodon | Uses both user models and the configured send/receive hashtags; username is metadata. |
 | `direct` | IRC session/link transport | Provides a direct connection for comparison scenarios. |
@@ -121,12 +127,18 @@ also have separate workload actor state; only the converted model definition is
 shared.
 
 By default, the generator converts each IRC v2 JSON profile into a stochastic
-Maude user model. Inputs enter the CP4 client's send queue so registration,
+Maude user model. It sends `actionQ` to the existing `IRC-V2` client; CSV replay
+sends `PrivMsgReq` directly to that client. Both enter its send queue so registration,
 connection failure, failover, and rejoining rooms remain part of the model.
 `input_seed` seeds the experiment; `--seed` overrides it and accepts zero or a
 positive integer. Python testbed timelines and Maude stochastic profiles use
 different random draw sequences, so their individual messages and timestamps
 need not coincide.
+
+HCS delivery reuses `irc-byteseq-interface.maude`. Its `IrcHcsFrame` adds source
+and destination endpoint addresses around existing IRC bytes, session-control
+messages, or packed batches. Those addresses keep connections separate when
+they share a Mastodon topic; the wrapper does not replace `IrcMsg`.
 
 For imported input schedules, provide `--workload-dir` with one CSV per client,
 named `alice1.csv`, `alice2.csv`, and so on. The first row lists the channels to

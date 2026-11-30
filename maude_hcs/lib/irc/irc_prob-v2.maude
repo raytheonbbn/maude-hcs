@@ -1,3 +1,9 @@
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex; review revisions)
+--- Date: 2026-11-30
+--- Code reviewed and validated by: Dylan Cirimelli-Low
+--- Intent: Reuse IRC actions and the client send queue for CP4 inputs.
+
 --- MAUDE_HCS: maude_hcs
 ---
 --- Software Markings (UNCLASS)
@@ -445,10 +451,11 @@ ceq [irc-action-not-understood] :
  [owise print "IRC client " ircAddr " action " astr " not understood "]
   .
 
---- Connected and ready: send PrivMsgReq normally
+--- Clients without session endpoints retain their existing batching behavior.
 ceq ircExeAction(attrs,ircAddr,umAddr,"roommsg",aspec,j)
     =  {attrs2,smsgs,j1}
 if isClientConnectedAndReady(attrs) == true
+/\ not hasIrcSessions(attrs)
 /\ jf(fl) := aspec["message_length_bytes"]
 /\ js(room) := aspec["room"]
 /\ attrs0, msgCtr: ctr := attrs
@@ -461,10 +468,11 @@ if isClientConnectedAndReady(attrs) == true
 /\ attrs2 := attrs0, msgCtr: s ctr
 .
 
---- Disconnected or failing over: DROP outgoing IRC message (do NOT buffer)
+--- Legacy clients still drop input while disconnected or failing over.
 ceq ircExeAction(attrs,ircAddr,umAddr,"roommsg",aspec,j)
     =  {attrs2,smsgs,j1}
 if isClientConnectedAndReady(attrs) == false
+/\ not hasIrcSessions(attrs)
 /\ cs := getConnState(attrs)
 /\ chReady := isChannelsReady(attrs)
 /\ jf(fl) := aspec["message_length_bytes"]
@@ -476,6 +484,31 @@ if isClientConnectedAndReady(attrs) == false
 /\ attrs2 := attrs1
 [print "IRC Client " ircAddr " DROPPED outgoing roommsg to " room " (connState=" cs ", channelsReady=" chReady ")"]
 .
+
+--- Session-backed clients use the same FIFO as scheduled chat. Acknowledge
+--- input locally so the user model continues while connection/rejoin blocks
+--- writes; FlushClientQueue performs the session readiness and write checks.
+ceq ircExeAction(attrs,ircAddr,umAddr,"roommsg",aspec,j)
+    = {(attrs0, msgCtr: s ctr, userId: userId,
+        sendQueue: (queue ++ queued(ircMsg))),
+       [0.0, (to ircAddr from ircAddr : FlushClientQueue), 0]
+       [0.0, (to umAddr from ircAddr : actionR("ok")), 0], j}
+if hasIrcSessions(attrs)
+/\ js(room) := aspec["room"]
+/\ (attrs0, msgCtr: ctr, userId: userId, sendQueue: queue) := attrs
+/\ ircMsg := genPrivMsgReq(ircAddr, ctr, userId, room,
+                          jv2nat(aspec["message_length_bytes"]))
+.
+
+--- CSV replay supplies an existing IRC message at its absolute input time.
+--- Preserve the text and use the same queue as user-model and scheduled input.
+rl [irc-client-queue-input]:
+  < ircAddr : IrcClient | attrs, msgCtr: ctr, sendQueue: queue >
+  {T, (to ircAddr : PrivMsgReq(IRC_CHANNEL_NAME, ircUserName, chatText))}
+=>
+  < ircAddr : IrcClient | attrs, msgCtr: s ctr,
+    sendQueue: (queue ++ queued(PrivMsgReq(IRC_CHANNEL_NAME, ircUserName, chatText))) >
+  [0.0, (to ircAddr from ircAddr : FlushClientQueue), 0] .
 
 --- Handle set_room_numbers delegated from 3-arg UM-V2
 ceq ircExeAction(attrs,ircAddr,umAddr,"set_room_numbers",aspec,j)

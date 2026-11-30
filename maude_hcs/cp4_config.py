@@ -1,4 +1,10 @@
-"""Validated CP4 reference-architecture configuration and fault schedules.
+# Generated with the help of AI
+# AI Model: GPT-6 (Codex; review revisions)
+# Date: 2026-11-30
+# Code reviewed and validated by: Dylan Cirimelli-Low
+# Intent: Validate CP4 topology and parameters before generating experiments.
+
+"""Validated CP4 reference-architecture configuration.
 
 Channel aliases are normalized for the Maude libraries.  Actor numbering follows
 YAML insertion order; the reference testbed uses that same order for its servers
@@ -99,8 +105,6 @@ class Cp4Config:
     clients: tuple[ClientConfig, ...]
     user_models_dir: Path
     source_path: Path | None
-    tgen: dict[str, Any] = field(default_factory=dict)
-    adversary: dict[str, Any] = field(default_factory=dict)
 
     def one_way_delay(self, source_network: str, destination_network: str) -> float:
         """Delay through the source upstream and destination downstream routers."""
@@ -133,14 +137,6 @@ class Cp4Config:
 
     def profile_rooms(self, profile: str) -> tuple[str, ...]:
         return load_profile_rooms(self.profile_path("irc", profile))
-
-
-@dataclass(frozen=True)
-class FaultEvent:
-    time: float
-    action: str
-    network_a: str
-    network_b: str
 
 
 def _mapping(value: Any, location: str) -> Mapping[str, Any]:
@@ -371,42 +367,6 @@ def load_cp4_config(path: str | Path, *, user_models_dir: str | Path | None = No
         value = yaml.safe_load(stream)
     return parse_cp4_config(value, source_path=source, user_models_dir=user_models_dir,
                             seed=seed, check_assets=check_assets)
-
-
-def parse_fault_schedule(value: Any, config: Cp4Config) -> tuple[FaultEvent, ...]:
-    """Compile runner actions: each disconnect/reconnect precedes its sleep."""
-    data = _mapping(value, "fault schedule")
-    _keys(data, {"actions"}, "fault schedule")
-    actions = data.get("actions")
-    if not isinstance(actions, list):
-        raise Cp4ConfigError("fault schedule.actions must be a list")
-    events = []
-    elapsed = 0.0
-    for index, raw in enumerate(actions):
-        location = f"fault schedule.actions[{index}]"
-        item = _mapping(raw, location)
-        action = item.get("action")
-        if action == "sleep":
-            _keys(item, {"action", "sleep"}, location)
-        elif action in ("disconnect", "reconnect"):
-            _keys(item, {"action", "net_1", "net_2", "sleep"}, location)
-            a, b = item.get("net_1"), item.get("net_2")
-            for key, network in (("net_1", a), ("net_2", b)):
-                _string(network, f"{location}.{key}")
-                if network not in config.networks:
-                    raise Cp4ConfigError(f"{location}.{key}: unknown network {network!r}")
-            if a == b:
-                raise Cp4ConfigError(f"{location}: fault endpoints must be different networks")
-            events.append(FaultEvent(elapsed, action, a, b))
-        else:
-            raise Cp4ConfigError(f"{location}: unsupported action {action!r}")
-        elapsed += _number(item.get("sleep", 0), f"{location}.sleep")
-    return tuple(events)
-
-
-def load_fault_schedule(path: str | Path, config: Cp4Config) -> tuple[FaultEvent, ...]:
-    with Path(path).open(encoding="utf-8") as stream:
-        return parse_fault_schedule(yaml.safe_load(stream), config)
 
 
 def load_profile_rooms(path: str | Path) -> tuple[str, ...]:
