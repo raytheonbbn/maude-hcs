@@ -410,7 +410,7 @@ def test_generator_starts_primary_webtunnel_but_defers_backup(tmp_path):
     from maude_hcs.generate_cp4 import generate_experiment
 
     config = ROOT / "use-cases/challenge-problem-4/reference_architecture_config.yaml"
-    source = generate_experiment(config, tmp_path, run_time=1).scenario.read_text()
+    source = " ".join(generate_experiment(config, tmp_path, run_time=1).scenario.read_text().split())
     assert 'to client3PrimaryClientAddr from client3PrimaryClientAddr : WtStartCmd' in source
     assert 'to client5BackupClientAddr from client5BackupClientAddr : WtStartCmd' not in source
 
@@ -487,3 +487,51 @@ quit
         assert float(opened[1]) - float(started[0]) >= 0.35 - 1e-6
         assert 'sessionRecord(client, backupPeer, 2)' in final
         assert 'pendingMsgs: emptyQueue' in final
+
+
+@pytest.mark.parametrize("start,duration,expected_start", [
+    (None, 1920.0, 96.981),
+    (1.234567, 2.345678, 1.234567),
+])
+def test_wrapped_scenario_preserves_csv_text_and_run_timing(tmp_path, start, duration, expected_start):
+    import csv
+    import json
+
+    from maude_hcs.generate_cp4 import generate_experiment
+
+    config = ROOT / "use-cases/challenge-problem-4/reference_architecture_config.yaml"
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    payload = 'Keep  two spaces, "quoted words", and a \\path; ' + 'long  message ' * 10 + '\ttail'
+    for index in range(1, 7):
+        with (inputs / f"alice{index}.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["#chat"])
+            writer.writerow([duration, "#chat", payload])
+    generated = generate_experiment(config, tmp_path / "generated", seed=1234,
+        workload_dir=inputs, workload_start=start, run_time=duration)
+    source = generated.scenario.read_text()
+    manifest = json.loads(generated.manifest.read_text())
+    assert manifest["workload_start"] == expected_start
+    assert manifest["conversation_duration"] == duration
+    assert manifest["end_time"] == expected_start + duration
+    limit = re.search(r'\beq cp4Limit\s*=\s*([-+\deE.]+)\s*\.', source)
+    assert limit and float(limit[1]) == manifest["end_time"]
+    assert "eq initConfig = run({0.0 | nil} initState(1234), cp4Limit) ." in " ".join(source.split())
+    addresses = re.search(r'^  ops\s.*?: -> Address \.', source, re.M | re.S)[0]
+    assert '\n' in addresses and max(map(len, addresses.splitlines())) <= 80
+    # Compare inside Maude: run_maude normalizes stdout whitespace, which would
+    # otherwise conceal corrupted repeated spaces or escapes in the payload.
+    trace = run_maude(tmp_path, f'''sload "{generated.scenario}"
+mod WRAPPED-INPUT-TEST is
+ inc CP4-EXPERIMENT .
+ op InputCheck : -> ActorType .
+ op exactInput:_ : Bool -> Attribute [ctor] .
+ op checkInput : Config -> Config .
+ eq checkInput([T:Float, (to ircClient1Addr : PrivMsgReq(C:IrcName, U:IrcUserName, S:String)), 0] REST:Config)
+  = < ircClient1Addr : InputCheck | exactInput: ((S:String == {json.dumps(payload)}) and (T:Float == cp4Limit)) > .
+endm
+rew run({{0.0 | nil}} checkInput(initState(1234)), 0.0) .
+quit
+''')
+    assert '< ircClient1Addr : InputCheck | exactInput: true >' in trace

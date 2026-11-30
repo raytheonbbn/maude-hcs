@@ -43,6 +43,31 @@ def number(value: float) -> str:
     return repr(value)
 
 
+def _format_maude(lines: list[str]) -> str:
+    """Wrap at 80 columns without splitting literals, identifiers or load paths."""
+    formatted = []
+    for line in "\n".join(lines).split("\n"):
+        body = line.lstrip()
+        if len(line) <= 80 or body.startswith("sload "):
+            formatted.append(line)
+            continue
+        indent = line[:len(line) - len(body)]
+        comment = body.startswith("---")
+        prefix = indent + ("--- " if comment else "")
+        continuation = prefix if comment else indent + "  "
+        # Whitespace inside a quoted CSV payload must remain part of the token.
+        tokens = re.findall(r'(?:[^\s"]|"(?:\\.|[^"\\])*")+', body[3:] if comment else body)
+        current = prefix
+        for token in tokens:
+            if current != prefix and len(current) + 1 + len(token) > 80:
+                formatted.append(current)
+                prefix = continuation
+                current = prefix
+            current += ("" if current == prefix else " ") + token
+        formatted.append(current)
+    return "\n".join(formatted)
+
+
 @dataclass(frozen=True)
 class GeneratedExperiment:
     scenario: Path
@@ -247,7 +272,7 @@ def generate_experiment(
         raise Cp4ConfigError("run time must be positive")
     number(duration)
     # A reproducible common input start replaces deployment/container wall time.
-    start = (10.0 + random.Random(config.input_seed).uniform(0, config.max_start_delay)
+    start = (round(10.0 + random.Random(config.input_seed).uniform(0, config.max_start_delay), 3)
              if workload_start is None else float(workload_start))
     number(start)
     library = ModelLibrary(config)
@@ -383,16 +408,18 @@ def generate_experiment(
         events.extend(channel.initial_events)
     modules += [model[1] for model in library.models.values()]
     lines = ["--- Generated CP4 experiment. Source parameters and mappings are in the manifest.",
-             "set show advisories off .", "set print attribute off ."]
+             "set show advisories off .", "set print attribute off .", "",
+             "--- Protocol libraries and user models."]
     lines += [f"sload {quoted(str(path))}" for path in dict.fromkeys(sources)]
     for model in library.catalog.values():
         lines += [f"--- {model['kind']} user model from {quoted(model['source'])}.",
                   f"sload {quoted(model['generated_file'])}"]
-    lines += ["mod CP4-ADDRESSES is", "  inc ADDRESS .",
-              "  ops " + " ".join(sorted(addresses)) + " : -> Address .", "endm", *policy,
-              "mod CP4-EXPERIMENT is"]
+    lines += ["", "--- Endpoint addresses.", "mod CP4-ADDRESSES is", "  inc ADDRESS .",
+              "  ops " + " ".join(sorted(addresses)) + " : -> Address .", "endm", "",
+              "--- Network transport policy.", *policy, "", "mod CP4-EXPERIMENT is"]
     lines += [f"  inc {module} ." for module in dict.fromkeys(modules)]
-    lines += ["  eq noiseMin(msg:Msg) = 0.0 .", "  eq noiseMax(msg:Msg) = 0.00001 .",
+    lines += ["", "  --- Timing and protocol parameters.",
+              "  eq noiseMin(msg:Msg) = 0.0 .", "  eq noiseMax(msg:Msg) = 0.00001 .",
               "  --- Current CP4 ngIRCd PingTimeout/PongTimeout (seconds).",
               "  eq DefaultServerIdle = 120.0 .", "  eq DefaultServerPongWait = 120.0 .",
               "  op withCp4Delay : IrcSessionTable Float -> IrcSessionTable .",
@@ -401,10 +428,12 @@ def generate_experiment(
     if any(channel.channel_type == "iodine" for channel in channels):
         lines += ["  eq fileSize = 0 .", "  eq packetSize = 530 .", "  eq maxPacketSize = 530 .",
                   "  eq pingInterval = 1.0 .", "  eq initialPingDelay = 0.001 .", "  eq receiveToPingDelay = 0.001 ."]
+    lines += ["", "  --- IRC user model bindings."]
     if library.irc_map:
         lines.append("  eq MAModelMap = (" + ", ".join(f"({quoted(key)} |-> {op})" for key, op in library.irc_map.items()) + ") .")
     else:
         lines.append("  eq MAModelMap = empty .")
+    lines += ["", "  --- Network delays and links."]
     lines += ["  " + eq for eq in net_equations]
     for conn in connections:
         if conn["kind"] == "server" and conn["channel"] == "direct":
@@ -419,23 +448,29 @@ def generate_experiment(
     entity_names.update({f"ircClient{client.index}Addr": client.name for client in config.clients})
     for channel in channels:
         conn = connection_by_name[channel.name]
-        lines.append(f"  --- {channel.name}: {channel.channel_type} HCS, "
-                     f"{quoted(entity_names[conn['left']])} <-> {quoted(entity_names[conn['right']])}.")
+        lines += ["", f"  --- {channel.name}: {channel.channel_type} HCS, "
+                  f"{quoted(entity_names[conn['left']])} <-> {quoted(entity_names[conn['right']])}."]
         for side, binding in channel.user_model_bindings.items():
             source = library.catalog[binding["model"]]["source"]
             lines.append(f"  --- {side.capitalize()} user model {quoted(source)} -> {binding['actor']}.")
         lines += ["  " + line for line in channel.declarations + channel.equations]
     for actor in actors:
-        lines += [f"  --- {actor.description}", f"  op {actor.name} : -> Actor .",
+        lines += ["", f"  --- {actor.description}", f"  op {actor.name} : -> Actor .",
                   f"  eq {actor.name} = {actor.expression} ."]
-    lines += ["  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", "    rCtr(seed:Nat)",
+    lines += ["", "  --- Initial state.",
+              "  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", "    rCtr(seed:Nat)",
               "    mkIrcMonitor(ircMonitorAddr)"]
     lines += [f"    {actor.name}" for actor in actors]
     for channel in channels:
         lines += [f"    {actor}" for actor in channel.actors]
+    lines += ["", "    --- Startup and workload events."]
     lines += ["    " + event for event in events]
-    lines += ["  .", "  op limit : -> Float .", f"  eq limit = {number(start + duration)} .",
-              "  op initConfig : -> Config .", f"  eq initConfig = run({{0.0 | nil}} initState({config.input_seed}), limit) .",
+    lines += ["  .", "", "  --- Run timing (absolute simulation seconds).",
+              f"  --- Workload start: {number(start)}; conversation duration: {number(duration)}.",
+              "  --- cp4Limit = workload start + conversation duration.",
+              "  --- Use a distinct name: the DNS library already defines limit.",
+              "  op cp4Limit : -> Float .", f"  eq cp4Limit = {number(start + duration)} .",
+              "  op initConfig : -> Config .", f"  eq initConfig = run({{0.0 | nil}} initState({config.input_seed}), cp4Limit) .",
               "endm", "set print attribute off .", "eof", ""]
     manifest = dict(schema_version=1, source=str(config.source_path), scenario=name, env=config.env,
         input_seed=config.input_seed, conversation_duration=duration, workload_start=start,
@@ -454,7 +489,7 @@ def generate_experiment(
             "Each HCS connection has independent channel buffers and polling actors; public cover services and configured hashtags are shared.",
             "one_way_availability and analysis_window_size are retained as analysis metadata.",
             "The architecture YAML does not include the testbed's separate fault actions."])
-    files = {**library.files, f"{name}.maude": "\n".join(lines),
+    files = {**library.files, f"{name}.maude": _format_maude(lines),
              f"{name}_run.maude": f"sload {quoted(name + '.maude')}\nrew initConfig .\nquit\n",
              f"{name}_manifest.json": json.dumps(manifest, indent=2) + "\n"}
     # Build/validate everything before writing any experiment files.

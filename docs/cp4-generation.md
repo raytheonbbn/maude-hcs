@@ -164,12 +164,25 @@ nondecreasing, nonnegative times and reference channels declared on the first
 row. Inputs after the requested conversation duration are excluded.
 
 Client registration starts at simulation second 1. The default common workload
-start is `10 + Random(input_seed).uniform(0, max_start_delay)` seconds;
+start is `round(10 + Random(input_seed).uniform(0, max_start_delay), 3)` seconds;
 `--workload-start` sets an explicit absolute start. The run ends at that start
 plus `conversation_duration`, or plus `--run-time` when supplied. This is a
 reproducible simulation schedule: the testbed instead staggers process startup,
 waits for all rooms to be joined, pauses for a shared random delay, and
 synchronizes traffic to a minute boundary.
+
+The run limit is the absolute end time, so it includes the startup offset and
+the conversation duration. With seed `1234`, `max_start_delay: 90`, and a
+1920-second conversation, the start is `96.981` and the limit is `2016.981`
+seconds. Only the generated default start is rounded to milliseconds; explicit
+start times, conversation durations, CSV timestamps, and network delays retain
+their precision. The same start is used for events, the manifest, and the limit.
+The generated constant is named `cp4Limit` to avoid the DNS library's existing
+`limit` equation. Regenerate older scenarios and use `cp4Limit` in custom runners.
+
+Generated scenario sections have comments and blank lines, with code wrapped
+at 80 columns where possible. Load paths, quoted strings, and individual
+identifiers are kept intact even when they exceed that width.
 
 Backup Webtunnel connections begin their handshake on the first IRC connection
 message after failover selects them; that message waits in the existing tunnel
@@ -193,7 +206,7 @@ and add reachability events to its initial state:
 sload "cp4_reference.maude"
 rew run({0.0 | nil} initState(1234)
   mkDisconnect(120.0, client1PrimaryLeftEp, client1PrimaryRightEp)
-  mkReconnect(420.0, client1PrimaryLeftEp, client1PrimaryRightEp), limit) .
+  mkReconnect(420.0, client1PrimaryLeftEp, client1PrimaryRightEp), cp4Limit) .
 quit
 ```
 
