@@ -171,6 +171,12 @@ reproducible simulation schedule: the testbed instead staggers process startup,
 waits for all rooms to be joined, pauses for a shared random delay, and
 synchronizes traffic to a minute boundary.
 
+Backup Webtunnel connections begin their handshake on the first IRC connection
+message after failover selects them; that message waits in the existing tunnel
+queue until the handshake completes. Obfs4 already opens its transport on its
+first message, so its backups also remain idle until selected. Primary Webtunnel
+connections and server links still start at simulation time zero.
+
 Generated sessions use a 120-second server idle threshold followed by a
 120-second pong deadline, matching the current testbed's `ngircd.conf`. The
 older baseline replay retains its separate 10/20-second calibration. These are

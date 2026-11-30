@@ -404,3 +404,86 @@ quit
     assert '"reachable"' in final
     assert '"partitioned"' not in final
     assert ': IrcByteSeqIface' not in final
+
+
+def test_generator_starts_primary_webtunnel_but_defers_backup(tmp_path):
+    from maude_hcs.generate_cp4 import generate_experiment
+
+    config = ROOT / "use-cases/challenge-problem-4/reference_architecture_config.yaml"
+    source = generate_experiment(config, tmp_path, run_time=1).scenario.read_text()
+    assert 'to client3PrimaryClientAddr from client3PrimaryClientAddr : WtStartCmd' in source
+    assert 'to client5BackupClientAddr from client5BackupClientAddr : WtStartCmd' not in source
+
+
+@pytest.mark.parametrize("kind", ["webtunnel", "obfs4"])
+@pytest.mark.parametrize("end", [1.0, 5.0])
+def test_backup_hcs_starts_only_when_failover_selects_it(tmp_path, kind, end):
+    from maude_hcs.cp4_channels import emit_channel
+
+    primary = emit_channel("primary", "obfs4", "primaryEp", "primaryPeer", "net", "net")
+    backup = emit_channel("backup", kind, "backupEp", "backupPeer", "net", "net",
+                          start_webtunnel=False)
+    channels = [primary, backup]
+    loads = '\n'.join(f'sload "{path}"' for channel in channels for path in channel.source_paths)
+    includes = ' '.join(f'inc {name} .' for channel in channels for name in channel.module_names)
+    declarations = ' '.join(decl for channel in channels for decl in channel.declarations)
+    equations = '\n'.join(eq for channel in channels for eq in channel.equations)
+    actors = ' '.join(actor for channel in channels for actor in channel.actors)
+    starts = ' '.join(event for channel in channels for event in channel.initial_events)
+    trace = run_maude(tmp_path, f'''sload "{IRC / 'cp4_test_topology.maude'}"
+{loads}
+mod BACKUP-HCS-TEST is
+ inc IRC-CP4-TEST-TOPOLOGY . {includes}
+ ops client primaryEp primaryPeer backupEp backupPeer serverA serverB recipient otherUser : -> Address .
+ {declarations}
+ {equations}
+ op Sink : -> ActorType .
+ op captured:_ : Content -> Attribute [ctor] .
+ rl [capture-chat]:
+   < recipient : Sink | AS:AttributeSet >
+   {{T:Float, (to recipient from A:Address : C:Content)}}
+ =>
+   < recipient : Sink | AS:AttributeSet, captured: C:Content > .
+endm
+set print attribute on .
+rew run({{0.0 | nil}} rCtr(10) ircMonitor {actors} {starts}
+ withIrcSessions(mkIrcClient-cp4(client, (primaryEp ; backupEp), "alice",
+   makeIrcChannelName("#chat"), 120.0, 2.0),
+   mkIrcHcsSessionEndpoint(primaryEp, client, primaryPeer, true, client, {primary.client_endpoint})
+   mkIrcHcsSessionEndpoint(backupEp, client, backupPeer, true, client, {backup.client_endpoint}))
+ withIrcSessions(mkIrcServer(serverA),
+   mkIrcHcsSessionEndpoint(primaryPeer, serverA, primaryEp, false, client, {primary.server_endpoint}))
+ withIrcSessions(mkIrcServer(serverB),
+   mkIrcHcsSessionEndpoint(backupPeer, serverB, backupEp, false, client, {backup.server_endpoint}))
+ < recipient : Sink | noneAS >
+ [0.0, (to primaryPeer from serverA : SetLinkState(false)), 0]
+ [0.01, (to client from client : ClientStartConnect), 0]
+ [0.02, (to serverB from recipient : JoinChannel(makeIrcChannelName("#chat"), otherUser)), 0]
+ [0.1, (to client : PrivMsgReq(makeIrcChannelName("#chat"), makeIrcUserName(client), "first payload")), 0]
+ --- The scheduler steps once beyond its limit; keep that step before later timers.
+ [{end + 0.000001}, (to recipient from recipient : actionR("stop")), 0], {end}) .
+quit
+''')
+    final = trace.split('result Config:', 1)[1]
+    assert 'Obfs4Node primaryClientAddr encapsulating' in trace
+    failover = re.search(r'\(([-+\deE.]+)\) IRC Client client starting FAILOVER', trace)
+    activity = [float(time) for time in re.findall(
+        r'\(([-+\deE.]+)\) (?:WtClient|WtServerProxy|Obfs4Node) backup\w+ ', trace)]
+    if end == 1.0:
+        assert not failover and not activity
+        assert 'sendQueue: queued(PrivMsgReq(' in final
+        if kind == "webtunnel":
+            assert 'tunnelState: Closed' in final and 'pendingMsgs: emptyQueue' in final
+        return
+    assert failover and activity and min(activity) >= float(failover[1])
+    assert 'currentSidIdx: 1' in final and 'connState: connected' in final
+    assert 'sendQueue: emptySendQueue' in final and 'failoverCtr: 1' in final
+    assert final.count('captured: PrivMsgRes(') == 1 and '"first payload"' in final
+    assert trace.count('IRC Client client send completed') == 1
+    if kind == "webtunnel":
+        started = re.findall(r'\(([-+\deE.]+)\) WtClient backupClientAddr initiating tunnel', trace)
+        opened = re.search(r'\(([-+\deE.]+)\) WtClient backupClientAddr tunnel now Open', trace)
+        assert len(started) == 1 and opened
+        assert float(opened[1]) - float(started[0]) >= 0.35 - 1e-6
+        assert 'sessionRecord(client, backupPeer, 2)' in final
+        assert 'pendingMsgs: emptyQueue' in final

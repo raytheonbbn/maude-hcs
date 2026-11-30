@@ -124,6 +124,7 @@ def emit_channel(
     server_model: str = "",
     *,
     stream_id: int = 0,
+    start_webtunnel: bool = True,
     s3_service: str = "s3SrvAddr",
     mastodon_service: str = "masSrvAddr",
 ) -> ChannelEmission:
@@ -135,6 +136,7 @@ def emit_channel(
     ``server_config`` contains listener defaults from ``client_channels``.
     Each invocation creates its own buffers, polling actors, DNS fragments,
     TLS connection and endpoint addresses.
+    Disable ``start_webtunnel`` for backups that connect on their first message.
     """
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
         raise ValueError(f"Invalid Maude channel prefix: {name!r}")
@@ -166,7 +168,8 @@ def emit_channel(
                       f"ircClientAddr: {client_app}, tlsServerName: {_string(tls)}, "
                       f"upgradePath: {_string(path)}, tunnelState: Closed, pendingMsgs: emptyQueue >")
         out.add_actor("Proxy", f"makeWtServerProxy({right}, {server_app})")
-        out.start(left, "WtStartCmd")
+        if start_webtunnel:
+            out.start(left, "WtStartCmd")
         out.network_endpoints.update({left: client_network, right: server_network})
         out.metadata.update(tls_name=tls, port=cfg.get("port", srv.get("port")))
 

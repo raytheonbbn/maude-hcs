@@ -263,7 +263,8 @@ def generate_experiment(
     connections: list[dict[str, Any]] = []
     client_manifest: list[dict[str, Any]] = []
 
-    def connection(prefix, kind, left, right, left_net, right_net, cfg, srv_cfg, client=None):
+    def connection(prefix, kind, left, right, left_net, right_net, cfg, srv_cfg, client=None,
+                   *, start_webtunnel=True):
         left_ep, right_ep = prefix + "LeftEp", prefix + "RightEp"
         addresses.update((left_ep, right_ep))
         if kind == "direct":
@@ -273,7 +274,8 @@ def generate_experiment(
         else:
             cmodel, smodel = library.channel_models(kind, cfg, srv_cfg)
             emission = emit_channel(prefix, kind, left_ep, right_ep, left_net, right_net,
-                                    cfg, srv_cfg, cmodel, smodel, stream_id=len(connections) + 1)
+                                    cfg, srv_cfg, cmodel, smodel, stream_id=len(connections) + 1,
+                                    start_webtunnel=start_webtunnel)
             channels.append(emission)
             addresses.update(emission.addresses)
         for local, peer, owner, side, network, peer_net, hcs in (
@@ -312,7 +314,8 @@ def generate_experiment(
             listener = server.client_channels.get(conn.channel.type)
             endpoints.append(connection(f"client{client.index}{'Primary' if ordinal == 0 else 'Backup'}",
                 conn.channel.type, addr, server_addrs[conn.server], client.network, server.network,
-                conn.channel.config, listener.config if listener else {}, addr))
+                conn.channel.config, listener.config if listener else {}, addr,
+                start_webtunnel=ordinal == 0))
         user_model = None
         if workload_dir:
             csv_path = Path(workload_dir) / f"{client.name}.csv"
