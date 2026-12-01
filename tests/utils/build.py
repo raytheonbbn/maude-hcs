@@ -82,7 +82,11 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
 
     args = Namespace(
         verbose=True,
-        command='generate',
+        command='generate-cp4' if gen_args.cp4 else 'generate',
+        user_models_dir=str(build_dir / "user_models"),
+        seed=0,
+        workload_start=None,
+        workload_dir=None,
         yaml_file=str(build_dir / params.yaml_filename),
         quatex=True,
         baselineTime=params.baseline_time,
@@ -100,6 +104,8 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
         parallelizeBaseline=gen_args.parallelize_baseline,
         confidentiality=gen_args.confidentiality,
         perf=gen_args.performance,
+
+        # cp4=gen_args.cp4,
     )
 
     handle_command(args.command, None, args)
