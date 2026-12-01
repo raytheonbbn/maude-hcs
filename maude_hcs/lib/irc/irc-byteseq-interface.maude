@@ -1,3 +1,9 @@
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex; review revisions)
+--- Date: 2026-11-30
+--- Code reviewed and validated by: Dylan Cirimelli-Low
+--- Intent: Reuse IRC byte conversion for HCS transport and isolate connections.
+---
 --- MAUDE_HCS: maude_hcs
 ---
 --- Software Markings (UNCLASS)
@@ -58,6 +64,37 @@ vars IRC_MSGS : IrcMsgList .
 vars byteseq : ByteSeq .
 vars T : Float .
 vars msgs smsgs : Config .
+
+--- Optional local HCS actors for an IRC link or session endpoint. Without these
+--- attributes, the existing direct endpoint transport remains unchanged.
+op hcsSendAddress:_ : Address -> Attribute [ctor] .
+op hcsReceiveAddress:_ : Address -> Attribute [ctor] .
+vars hcsAddr peerEndpoint : Address .
+
+--- Shared HCS topics can deliver bytes to several subscribers. Preserve the
+--- connection addresses so only the intended endpoint accepts them. This wraps
+--- the existing encoded bytes, not a new IRC message: the payload can also be a
+--- batch or session reset/retirement. Addresses add no simulated wire bytes.
+op IrcHcsFrame : Address Address ByteSeq -> ByteSeq [ctor] .
+eq getSize(IrcHcsFrame(epAddr, peerEndpoint, byteseq)) = getSize(byteseq) .
+eq getHashString(IrcHcsFrame(epAddr, peerEndpoint, byteseq)) = getHashString(byteseq) .
+
+op ircWireMessage : AttributeSet Address Address ByteSeq -> Msg .
+eq ircWireMessage((attrs, hcsSendAddress: hcsAddr), epAddr, peerEndpoint, byteseq)
+  = (to hcsAddr from epAddr : IrcHcsFrame(epAddr, peerEndpoint, byteseq)) .
+eq ircWireMessage(attrs, epAddr, peerEndpoint, byteseq)
+  = (to peerEndpoint from epAddr : byteseq) [owise] .
+
+--- Reuse ByteSeq batch expansion, retaining only frames for this connection.
+op ircHcsDeliver : ByteSeq Address Address -> Config .
+eq ircHcsDeliver(byteseq, epAddr, peerEndpoint)
+  = ircHcsDeliver(unpackToMsgs(byteseq, epAddr, peerEndpoint)) .
+op ircHcsDeliver : Config -> Config .
+eq ircHcsDeliver((to epAddr from peerEndpoint :
+    IrcHcsFrame(peerEndpoint, epAddr, byteseq)) msgs)
+  = unpackToMsgs(byteseq, epAddr, peerEndpoint) ircHcsDeliver(msgs) .
+eq ircHcsDeliver(msg msgs) = ircHcsDeliver(msgs) [owise] .
+eq ircHcsDeliver(null) = null .
 
 op ircMsgToByteseq : IrcMsg -> ByteSeq [ctor] .
 op ircToByteseq : IrcMsgList -> ByteSeq [ctor] .

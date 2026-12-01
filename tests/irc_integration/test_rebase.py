@@ -72,6 +72,56 @@ quit
     assert 'IrcIface ifc1p transforms Pong' in trace
 
 
+@pytest.mark.parametrize("mode", ["session", "legacy-disconnected", "legacy-ready"])
+def test_input_queue_uses_session_endpoints_not_connection_epoch(tmp_path, mode):
+    state, ready = ("connected", "true") if mode == "legacy-ready" else ("disconnected", "false")
+    # Epoch zero before registration; legacy clients deliberately use epoch nine.
+    epoch = 0 if mode == "session" else 9
+    client = f'''< ircCAd1 : IrcClient | thisAddr: ircCAd1, raceboatAddr: ifc1p,
+      userId: "alice", msgCtr: 0, connState: {state}, channelsReady: {ready},
+      pingEpoch: {epoch}, sendQueue: emptySendQueue, writePending: false, droppedMsgCtr: 0 >'''
+    csv_input = ""
+    if mode == "session":
+        client = (f'withIrcSessions({client}, '
+                  'mkIrcSessionEndpoint(ifc1p, ircCAd1, ifs1c1, true, ircCAd1))')
+        csv_input = ('[0.2, (to ircCAd1 : PrivMsgReq(makeIrcChannelName("#chat"), '
+                     'makeIrcUserName(ircCAd1), "CSV text")), 0]')
+    trace = run_maude(tmp_path, f'''sload "{IRC / 'cp4_test_topology.maude'}"
+mod IRC-INPUT-TEST is
+ inc IRC-CP4-TEST-TOPOLOGY .
+ op InputSink : -> ActorType .
+ op captured:_ : Content -> Attribute [ctor] .
+ rl [capture-input]:
+   < A:Address : InputSink | AS:AttributeSet >
+   {{T:Float, (to A:Address from B:Address : C:Content)}}
+ =>
+   < A:Address : InputSink | AS:AttributeSet, captured: C:Content > .
+endm
+set print attribute on .
+rew run({{0.0 | nil}} rCtr(10) ircMonitor {client}
+ < ircCAd2 : InputSink | noneAS > < ifc1p : InputSink | noneAS >
+ [0.1, (to ircCAd1 from ircCAd2 : actionQ((
+   "type" |-> js("roommsg"), "room" |-> js("#chat"), "message_length_bytes" |-> jf(17.0)))), 0]
+ {csv_input}, 1.0) .
+quit
+''')
+    final = trace.split('result Config:', 1)[1]
+    assert final.count('captured: actionR("ok")') == 1
+    assert 'send attempt' not in trace
+    if mode == "session":
+        assert len(re.findall(r'queued\(\s*PrivMsgReq\(', final)) == 2
+        assert '"alice:0:17"' in final and '"CSV text"' in final
+        assert 'msgCtr: 2' in final and 'droppedMsgCtr: 0' in final
+    else:
+        assert 'sendQueue: emptySendQueue' in final and 'msgCtr: 1' in final
+        if mode == "legacy-ready":
+            assert '"alice:0:17"' in final and 'droppedMsgCtr: 0' in final
+            assert 'flushing output messages' in trace
+        else:
+            assert 'PrivMsgReq(' not in final and 'droppedMsgCtr: 1' in final
+            assert 'DROPPED outgoing roommsg' in trace
+
+
 def test_connected_tree_failover_baseline(tmp_path):
     trace = run_maude(
         tmp_path, f'sload "{IRC / "test-irc-failover-baseline.maude"}"\n'
@@ -354,3 +404,134 @@ quit
     assert '"reachable"' in final
     assert '"partitioned"' not in final
     assert ': IrcByteSeqIface' not in final
+
+
+def test_generator_starts_primary_webtunnel_but_defers_backup(tmp_path):
+    from maude_hcs.generate_cp4 import generate_experiment
+
+    config = ROOT / "use-cases/challenge-problem-4/reference_architecture_config.yaml"
+    source = " ".join(generate_experiment(config, tmp_path, run_time=1).scenario.read_text().split())
+    assert 'to client3PrimaryClientAddr from client3PrimaryClientAddr : WtStartCmd' in source
+    assert 'to client5BackupClientAddr from client5BackupClientAddr : WtStartCmd' not in source
+
+
+@pytest.mark.parametrize("kind", ["webtunnel", "obfs4"])
+@pytest.mark.parametrize("end", [1.0, 5.0])
+def test_backup_hcs_starts_only_when_failover_selects_it(tmp_path, kind, end):
+    from maude_hcs.cp4_channels import emit_channel
+
+    primary = emit_channel("primary", "obfs4", "primaryEp", "primaryPeer", "net", "net")
+    backup = emit_channel("backup", kind, "backupEp", "backupPeer", "net", "net",
+                          start_webtunnel=False)
+    channels = [primary, backup]
+    loads = '\n'.join(f'sload "{path}"' for channel in channels for path in channel.source_paths)
+    includes = ' '.join(f'inc {name} .' for channel in channels for name in channel.module_names)
+    declarations = ' '.join(decl for channel in channels for decl in channel.declarations)
+    equations = '\n'.join(eq for channel in channels for eq in channel.equations)
+    actors = ' '.join(actor for channel in channels for actor in channel.actors)
+    starts = ' '.join(event for channel in channels for event in channel.initial_events)
+    trace = run_maude(tmp_path, f'''sload "{IRC / 'cp4_test_topology.maude'}"
+{loads}
+mod BACKUP-HCS-TEST is
+ inc IRC-CP4-TEST-TOPOLOGY . {includes}
+ ops client primaryEp primaryPeer backupEp backupPeer serverA serverB recipient otherUser : -> Address .
+ {declarations}
+ {equations}
+ op Sink : -> ActorType .
+ op captured:_ : Content -> Attribute [ctor] .
+ rl [capture-chat]:
+   < recipient : Sink | AS:AttributeSet >
+   {{T:Float, (to recipient from A:Address : C:Content)}}
+ =>
+   < recipient : Sink | AS:AttributeSet, captured: C:Content > .
+endm
+set print attribute on .
+rew run({{0.0 | nil}} rCtr(10) ircMonitor {actors} {starts}
+ withIrcSessions(mkIrcClient-cp4(client, (primaryEp ; backupEp), "alice",
+   makeIrcChannelName("#chat"), 120.0, 2.0),
+   mkIrcHcsSessionEndpoint(primaryEp, client, primaryPeer, true, client, {primary.client_endpoint})
+   mkIrcHcsSessionEndpoint(backupEp, client, backupPeer, true, client, {backup.client_endpoint}))
+ withIrcSessions(mkIrcServer(serverA),
+   mkIrcHcsSessionEndpoint(primaryPeer, serverA, primaryEp, false, client, {primary.server_endpoint}))
+ withIrcSessions(mkIrcServer(serverB),
+   mkIrcHcsSessionEndpoint(backupPeer, serverB, backupEp, false, client, {backup.server_endpoint}))
+ < recipient : Sink | noneAS >
+ [0.0, (to primaryPeer from serverA : SetLinkState(false)), 0]
+ [0.01, (to client from client : ClientStartConnect), 0]
+ [0.02, (to serverB from recipient : JoinChannel(makeIrcChannelName("#chat"), otherUser)), 0]
+ [0.1, (to client : PrivMsgReq(makeIrcChannelName("#chat"), makeIrcUserName(client), "first payload")), 0]
+ --- The scheduler steps once beyond its limit; keep that step before later timers.
+ [{end + 0.000001}, (to recipient from recipient : actionR("stop")), 0], {end}) .
+quit
+''')
+    final = trace.split('result Config:', 1)[1]
+    assert 'Obfs4Node primaryClientAddr encapsulating' in trace
+    failover = re.search(r'\(([-+\deE.]+)\) IRC Client client starting FAILOVER', trace)
+    activity = [float(time) for time in re.findall(
+        r'\(([-+\deE.]+)\) (?:WtClient|WtServerProxy|Obfs4Node) backup\w+ ', trace)]
+    if end == 1.0:
+        assert not failover and not activity
+        assert 'sendQueue: queued(PrivMsgReq(' in final
+        if kind == "webtunnel":
+            assert 'tunnelState: Closed' in final and 'pendingMsgs: emptyQueue' in final
+        return
+    assert failover and activity and min(activity) >= float(failover[1])
+    assert 'currentSidIdx: 1' in final and 'connState: connected' in final
+    assert 'sendQueue: emptySendQueue' in final and 'failoverCtr: 1' in final
+    assert final.count('captured: PrivMsgRes(') == 1 and '"first payload"' in final
+    assert trace.count('IRC Client client send completed') == 1
+    if kind == "webtunnel":
+        started = re.findall(r'\(([-+\deE.]+)\) WtClient backupClientAddr initiating tunnel', trace)
+        opened = re.search(r'\(([-+\deE.]+)\) WtClient backupClientAddr tunnel now Open', trace)
+        assert len(started) == 1 and opened
+        assert float(opened[1]) - float(started[0]) >= 0.35 - 1e-6
+        assert 'sessionRecord(client, backupPeer, 2)' in final
+        assert 'pendingMsgs: emptyQueue' in final
+
+
+@pytest.mark.parametrize("start,duration,expected_start", [
+    (None, 1920.0, 96.981),
+    (1.234567, 2.345678, 1.234567),
+])
+def test_wrapped_scenario_preserves_csv_text_and_run_timing(tmp_path, start, duration, expected_start):
+    import csv
+    import json
+
+    from maude_hcs.generate_cp4 import generate_experiment
+
+    config = ROOT / "use-cases/challenge-problem-4/reference_architecture_config.yaml"
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    payload = 'Keep  two spaces, "quoted words", and a \\path; ' + 'long  message ' * 10 + '\ttail'
+    for index in range(1, 7):
+        with (inputs / f"alice{index}.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["#chat"])
+            writer.writerow([duration, "#chat", payload])
+    generated = generate_experiment(config, tmp_path / "generated", seed=1234,
+        workload_dir=inputs, workload_start=start, run_time=duration)
+    source = generated.scenario.read_text()
+    manifest = json.loads(generated.manifest.read_text())
+    assert manifest["workload_start"] == expected_start
+    assert manifest["conversation_duration"] == duration
+    assert manifest["end_time"] == expected_start + duration
+    limit = re.search(r'\beq cp4Limit\s*=\s*([-+\deE.]+)\s*\.', source)
+    assert limit and float(limit[1]) == manifest["end_time"]
+    assert "eq initConfig = run({0.0 | nil} initState(1234), cp4Limit) ." in " ".join(source.split())
+    addresses = re.search(r'^  ops\s.*?: -> Address \.', source, re.M | re.S)[0]
+    assert '\n' in addresses and max(map(len, addresses.splitlines())) <= 80
+    # Compare inside Maude: run_maude normalizes stdout whitespace, which would
+    # otherwise conceal corrupted repeated spaces or escapes in the payload.
+    trace = run_maude(tmp_path, f'''sload "{generated.scenario}"
+mod WRAPPED-INPUT-TEST is
+ inc CP4-EXPERIMENT .
+ op InputCheck : -> ActorType .
+ op exactInput:_ : Bool -> Attribute [ctor] .
+ op checkInput : Config -> Config .
+ eq checkInput([T:Float, (to ircClient1Addr : PrivMsgReq(C:IrcName, U:IrcUserName, S:String)), 0] REST:Config)
+  = < ircClient1Addr : InputCheck | exactInput: ((S:String == {json.dumps(payload)}) and (T:Float == cp4Limit)) > .
+endm
+rew run({{0.0 | nil}} checkInput(initState(1234)), 0.0) .
+quit
+''')
+    assert '< ircClient1Addr : InputCheck | exactInput: true >' in trace
