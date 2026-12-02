@@ -116,7 +116,7 @@ class Context:
     directory:          Path
 
     def _load_test_cfgs_by_runner(self, runner: TestRunner, build_cfgs: dict[str, BuildConfig]) -> list["TestConfig"]:
-        test_cfgs = []
+        test_cfgs: list[TestConfig] = []
         path = self.directory / "tests" / f"{runner.value}.json"
 
         if path.is_file():
@@ -125,10 +125,16 @@ class Context:
 
             for test in tests:
                 assert isinstance(test, dict)
+                tags = []
+                if "name" in test:
+                    tags.append(test["name"])
+                if "tags" in test:
+                    tags += test["tags"]
+
                 cfg = TestConfig(
                     ctx=self,
-                    name=test["name"],
-                    desc=test["desc"],
+                    tags=tags,
+                    desc=test.get("desc"),
                     expected=test.get("expected", None),
                     expected_file=test.get("expected_file", None),
                     runner=runner,
@@ -136,11 +142,22 @@ class Context:
                     arg=test.get("arg", {}),
                     obtained_file=test.get("obtained_file", None)
                 )
-                assert isinstance(cfg.name, str)
-                assert isinstance(cfg.desc, str)
+                assert all(map(lambda t: isinstance(t, str), cfg.tags))
+                assert isinstance(cfg.desc, str | None)
                 assert isinstance(cfg.expected, str | None)
                 assert isinstance(cfg.expected_file, str | None)
+                assert isinstance(cfg.obtained_file, str | None)
                 test_cfgs.append(cfg)
+
+        # Add indices to disambiguate multiple tests with the same id
+        test_cfgs_by_id = {}
+        for cfg in test_cfgs:
+            same_id = test_cfgs_by_id.setdefault(cfg.mk_id(), [])
+            same_id.append(cfg)
+        
+        for id in test_cfgs_by_id:
+            for i, cfg in enumerate(test_cfgs_by_id[id]):
+                cfg._idx = i
 
         return test_cfgs
 
@@ -163,10 +180,15 @@ class Context:
                 d = json.loads(path.read_text())
                 gen_args_d = d["gen_args"]
 
+                # Just called with "markov_v1_dirs" and "markov_v2_dirs"
+                def mk_markov_dirs(key):
+                    if key in d: return tuple([tuple(l) for l in d[key]])
+                    else: return ()
+
                 build_cfgs[path.stem] = BuildConfig(
                     path.stem,
-                    tuple([tuple(l) for l in d["markov_v1_dirs"]]),
-                    tuple([tuple(l) for l in d["markov_v2_dirs"]]),
+                    mk_markov_dirs("markov_v1_dirs"),
+                    mk_markov_dirs("markov_v2_dirs"),
                     GenArgs(
                         SimParams(
                             gen_args_d["yaml_file"],
@@ -205,14 +227,17 @@ class TestConfig:
         expected (dict | None): expected value for this test, or None if this is a regression test
     """
     ctx:            Context
-    name:           str
-    desc:           str 
+    tags:           list[str]
     runner:         TestRunner
     build_cfg:      BuildConfig
     arg:            Any
+    desc:           str | None = None
     expected:       str | None = None
     expected_file:  Path | None = None
     obtained_file:  Path | None = None
+
+    # For disambiguating tests that would otherwise have identical ids
+    _idx:           int | None = None
 
     # Prevent pytest from collecting this class
     __test__:   bool = False
@@ -221,7 +246,19 @@ class TestConfig:
         assert self.expected is None or self.expected_file is None, "TestConfig should not set both expected and expected_file"
 
     def mk_id(self) -> str:
-        return f"{self.ctx.name}+{self.runner.value}+{self.name}"
+        base = f"{self.ctx.name}+{self.runner.value}"
+
+        if self.tags == []:
+            tag_suffix = ""
+        else:
+            tag_suffix = f"[{",".join(self.tags)}]"
+
+        if self._idx is None:
+            idx_suffix = ""
+        else:
+            idx_suffix = f"-{self._idx}"
+
+        return f"{self.ctx.name}+{self.runner.value}{tag_suffix}{idx_suffix}"
 
 class TestManager:
     __test__ = False
