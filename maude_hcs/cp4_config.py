@@ -35,7 +35,7 @@ CHANNEL_PARAMETERS = {
     "webtunnel": {"port", "tls_name", "upgrade_path"},
     "iodine": {"max_query_length", "max_response_size"},
     "skyhook": MODEL_PARAMETERS | {"fetch_bucket", "post_bucket", "initial_fetch_uuid", "post_uuid", "open_objects"},
-    "mastodon": MODEL_PARAMETERS | {"username", "hashtag_send", "hashtag_recv"},
+    "mastodon": MODEL_PARAMETERS | {"username", "hashtag_send", "hashtag_recv", "server_mode"},
     "direct": set(),
 }
 
@@ -188,6 +188,10 @@ def _channel(value: Any, location: str) -> ChannelConfig:
                                   "initial_fetch_uuid", "post_uuid", "username", "hashtag_send", "hashtag_recv"}:
         if key in parameters:
             _string(parameters[key], f"{location}.config.{key}")
+    if name == "mastodon":
+        mode = parameters.get("server_mode", "single")
+        if not isinstance(mode, str) or mode not in {"single", "multiple"}:
+            raise Cp4ConfigError(f"{location}.config.server_mode must be single or multiple")
     if "iat_mode" in parameters:
         mode = _integer(parameters["iat_mode"], f"{location}.config.iat_mode")
         if mode not in (0, 1, 2):

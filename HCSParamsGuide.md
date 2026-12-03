@@ -85,3 +85,40 @@ link delays and loss in our formal model.
   ]
   ....
 ```
+
+# CP4 Mastodon backend generation
+
+`python -m maude_hcs.generate_cp4` reads the native CP4 reference YAML. Each
+Mastodon listener shares one content manager, HTTP adapter, codec and pacing
+user model across its client connections. Client frontends and the existing IRC
+session records remain per connection. The existing `IrcHcsFrame` endpoint
+identity routes responses and excludes foreign frames. No additional socket or
+conduit actors are required.
+
+The listener's fixed hashtag pair is authoritative in the default single mode.
+Clients inherit its inverse pair. An explicit client override must match that
+inverse. One leading `#` is accepted and removed before the Mastodon request
+layer adds it. Independent shared listeners use disjoint directional pairs.
+
+```yaml
+irc_servers:
+  servers:
+    irc_server_1:
+      network: server_net_1
+      client_channels:
+        mastodon:
+          server_mode: single
+          user_model: server_mastodon_bidi.json
+          hashtag_send: server1_client1
+          hashtag_recv: client1_server1
+```
+
+Set `server_mode: multiple` on that listener for a separate backend and pacing
+model per HCS. This mode keeps the existing optional per-client hashtag overrides.
+Without overrides, those backends inherit the listener pair; an unconfigured
+listener retains the legacy pair derived from each connection name. Reusing cover tags
+can expose each endpoint to extra foreign cover images, which the IRC frame
+filter excludes from application delivery. Both layouts use the same Raceboat
+framing, fragment capacity, write blocking and post acknowledgement rules.
+
+The experiment retains the directional network delays supplied by YAML.
