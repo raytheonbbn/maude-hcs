@@ -37,12 +37,14 @@ sload ../../common/maude/_aux.maude  ---- AttributeSetMsgs
 sload ../../common/maude/cp2-interfaces
 sload cp3-hashtag-manager
 sload ../../network/tcp.maude
+sload ../../irc/irc-byteseq-interface.maude
 
 ---- {attrs,conf} defined in lib/.../common/_aux.maude
 mod CONTENT-MANAGER is
   inc BYTESEQ .
   inc ACTOR-MODEL .
   inc HASHTAG-MANAGER .
+  inc IRC-BYTESEQ-INTERFACE .
   --- Add TCP-ANALYTICAL-MODEL for FloatLists. (Do not want to redefine)
   pr TCP-ANALYTICAL-MODEL .
 
@@ -64,7 +66,6 @@ op pendingFiles:_ : ByteSeqL -> Attribute [ctor] .
 --- Conduit::write blocks until its whole payload has been posted. Bytes arriving
 --- meanwhile remain in the local socket, outside the active Raceboat write.
 op socketWriteQueue:_ : ByteSeqL -> Attribute [ctor] .
-op writeBlocked:_ : Bool -> Attribute [ctor] .
 --- The list of messages ready to go out.
 op readyFiles:_ : ByteSeqL -> Attribute [ctor] .
 --- The list of messages (can be partial) that will be encoded and sent next.
@@ -96,31 +97,176 @@ op postingWeird:_ : Bool -> Attribute [ctor] .
 --- It must be at least 5s before the next POST opportunity.
 op weirdFileRcvTimes:_ : FloatList -> Attribute [ctor] .
 
+--- Each accepted endpoint pair has one independently blocked write. These
+--- addresses are routing keys, never actors or extra network connections.
+op sharedBackend:_             : Bool         -> Attribute [ctor] .
+op blockedStreams:_            : AddrList     -> Attribute [ctor] .
+op raceboatWriteCtr:_          : Nat          -> Attribute [ctor] .
+--- Identify one directional endpoint pair without allocating an actor.
+---                              source  destination
+op raceboatStream              : Address Address -> Address [ctor] .
+--- Source: Raceboat ApiManager.h packageIdLen and ConduitStateMachine.cpp. Each
+--- write carries the conduit UUID. EncPkg.cpp adds one uint8_t package type;
+--- trace/span IDs have zero encoded length in this deployment.
+op RACEBOAT-CONDUIT-ID-BYTES        : -> Nat .
+op RACEBOAT-PACKAGE-TYPE-BYTES      : -> Nat .
+eq RACEBOAT-CONDUIT-ID-BYTES      = 16 .
+eq RACEBOAT-PACKAGE-TYPE-BYTES    = 1 .
 
---- Get pending files (that we want to send but may not get to.)
-op getPendingFiles : AttributeSet -> ByteSeqL .
+--- Source: ComponentPackageManager.cpp FRAGMENT_SINGLE_PRODUCER_OVERHEAD (9)
+--- plus FRAGMENT_LEN_SIZE (4). The 9 bytes are stream tag (4), fragment ID (4),
+--- and flags (1); the remaining 4 encode this fragment's payload length. These
+--- 13 bytes are reserved once per image that encodes a fragment, not per write.
+--- Cover images have no package fragment. This policy applies in both modes.
+op RACEBOAT-FRAGMENT-HEADER-BYTES   : -> Nat .
+eq RACEBOAT-FRAGMENT-HEADER-BYTES = 4 + 4 + 1 + 4 .
+
+--- Existing action-preparation eligibility hold, in seconds. This is separate
+--- from scenario-dependent network latency, which comes from YAML.
+op RACEBOAT-ADMISSION-DELAY         : -> Float .
+eq RACEBOAT-ADMISSION-DELAY       = 5.0 .
+
+--- The write counter distinguishes identical successive writes in the model;
+--- it adds no bytes on the wire. The address abstracts the stable conduit UUID.
+--- Package payload plus stable conduit identity; write ID is model-only.
+---                              conduit write ID payload
+op raceboatWrite               : Address Nat      ByteSeq -> ByteSeq [ctor] .
+eq getSize(raceboatWrite(addr, n:Nat, bytes:ByteSeq))
+  = RACEBOAT-CONDUIT-ID-BYTES + RACEBOAT-PACKAGE-TYPE-BYTES
+    + getSize(bytes:ByteSeq) .
+eq getHashString(raceboatWrite(addr, n:Nat, bytes:ByteSeq))
+  = "rb-" + string(n:Nat, 10) + "-" + getHashString(bytes:ByteSeq) .
+
+--- Both layouts use the same CM, encoder and HTTP actor rules.
+--- Construct a backend; omission of the layout selects consolidated mode.
+---                              CM      ED      HTTP    local endpoint send tag recv tag
+op mkRaceboatServer            : Address Address Address Address        String   String   -> Actor .
+--- Construct a frontend with one application endpoint.
+---                              CM      ED      HTTP    local endpoint send tag recv tag
+op mkRaceboatClient            : Address Address Address Address        String   String   -> Actor .
+--- Construct a backend; false selects one backend per HCS.
+---                              CM      ED      HTTP    local endpoint send tag recv tag shared
+op mkRaceboatServer            : Address Address Address Address        String   String   Bool   -> Actor .
+eq mkRaceboatServer(cmAddr, edAddr, mcAddr, sndrcvAddr, hashSnd, hashRcv)
+  = mkRaceboatServer(cmAddr, edAddr, mcAddr, sndrcvAddr, hashSnd, hashRcv, true) .
+eq mkRaceboatClient(cmAddr, edAddr, mcAddr, sndrcvAddr, hashSnd, hashRcv)
+  = mkCMSndRcvActor(cmAddr, edAddr, mcAddr, sndrcvAddr, hashSnd, hashRcv) .
+eq mkRaceboatServer(cmAddr, edAddr, mcAddr, sndrcvAddr, hashSnd, hashRcv, shared:Bool)
+  = setSharedBackend(mkCMSndRcvActor(cmAddr, edAddr, mcAddr, sndrcvAddr,
+                                    hashSnd, hashRcv), shared:Bool) .
+--- Set the backend delivery role without changing its queues or pacing.
+---                              CM actor shared
+op setSharedBackend            : Actor    Bool -> Actor .
+eq setSharedBackend(< cmAddr : CMSndRcv | attrs,
+                                         sharedBackend: old:Bool >,
+                    shared:Bool)
+  = < cmAddr : CMSndRcv | attrs, sharedBackend: shared:Bool > .
+
+--- Return one directional stream key; legacy raw bytes use the local endpoint.
+---                              payload local endpoint
+op getRaceboatStream           : ByteSeq Address -> Address .
+eq getRaceboatStream(IrcHcsFrame(addr, peer:Address, bytes:ByteSeq), sndrcvAddr)
+  = raceboatStream(addr, peer:Address) .
+eq getRaceboatStream(bytes:ByteSeq, sndrcvAddr) = sndrcvAddr [owise] .
+
+--- Strip package identity after reassembly, then deliver its application frames.
+---                              CM state     CM      packages
+op deliverRaceboatBytes        : AttributeSet Address ByteSeqL -> Config .
+eq deliverRaceboatBytes(attrs, cmAddr, nilBS) = null .
+eq deliverRaceboatBytes(attrs, cmAddr,
+                         raceboatWrite(addr, n:Nat, bytes:ByteSeq) :: files:ByteSeqL)
+  = deliverRaceboatPayload(attrs, cmAddr, unpack(bytes:ByteSeq))
+    deliverRaceboatBytes(attrs, cmAddr, files:ByteSeqL) .
+eq deliverRaceboatBytes(attrs, cmAddr, bytes:ByteSeq :: files:ByteSeqL)
+  = deliverRaceboatBytes(attrs, cmAddr, files:ByteSeqL) [owise] .
+
+--- Shared backends route by frame destination. Frontends consume foreign frames
+--- downloaded from the common hashtag without delivering them to their session.
+---                              CM state     CM      frames
+op deliverRaceboatPayload      : AttributeSet Address ByteSeqL -> Config .
+eq deliverRaceboatPayload(attrs, cmAddr, nilBS) = null .
+ceq deliverRaceboatPayload(attrs, cmAddr,
+                            IrcHcsFrame(addr, peer:Address, bytes:ByteSeq) :: files:ByteSeqL)
+  = (to peer:Address from cmAddr : IrcHcsFrame(addr, peer:Address, bytes:ByteSeq))
+    deliverRaceboatPayload(attrs, cmAddr, files:ByteSeqL)
+  if getSharedBackend(attrs) or peer:Address == getReceiverAddress(attrs) .
+ceq deliverRaceboatPayload(attrs, cmAddr,
+                            IrcHcsFrame(addr, peer:Address, bytes:ByteSeq) :: files:ByteSeqL)
+  = deliverRaceboatPayload(attrs, cmAddr, files:ByteSeqL)
+  if not getSharedBackend(attrs) and peer:Address =/= getReceiverAddress(attrs) .
+eq deliverRaceboatPayload(attrs, cmAddr, pack(files:ByteSeqL) :: rest:ByteSeqL)
+  = deliverRaceboatPayload(attrs, cmAddr, files:ByteSeqL :: rest:ByteSeqL) .
+--- Unframed bytes support historical CP3 endpoints only. A shared backend
+--- requires an endpoint frame and cannot deliver raw bytes to the IRC owner.
+eq deliverRaceboatPayload(attrs, cmAddr, bytes:ByteSeq :: files:ByteSeqL)
+  = (if getSharedBackend(attrs) then null
+     else unpackToMsgs(bytes:ByteSeq, getReceiverAddress(attrs), cmAddr) fi)
+    deliverRaceboatPayload(attrs, cmAddr, files:ByteSeqL) [owise] .
+
+--- Return whether this CM accepts and routes several endpoint pairs.
+---                              CM state
+op getSharedBackend            : AttributeSet -> Bool .
+eq getSharedBackend(attrs, sharedBackend: shared:Bool) = shared:Bool .
+eq getSharedBackend(attrs) = false [owise] .
+
+--- Return endpoint pairs whose current write is awaiting completion.
+---                              CM state
+op getBlockedStreams           : AttributeSet -> AddrList .
+eq getBlockedStreams(attrs, blockedStreams: streams:AddrList) = streams:AddrList .
+eq getBlockedStreams(attrs) = nil [owise] .
+
+--- Return local reads queued behind outstanding writes.
+---                              CM state
+op getSocketWriteQueue         : AttributeSet -> ByteSeqL .
+eq getSocketWriteQueue(attrs, socketWriteQueue: files:ByteSeqL) = files:ByteSeqL .
+eq getSocketWriteQueue(attrs) = nilBS [owise] .
+
+--- Return the local encoder address.
+---                              CM state
+op getEdAddress                : AttributeSet -> Address .
+eq getEdAddress(attrs, edAddress: addr) = addr .
+eq getEdAddress(attrs) = nullAddr [owise] .
+
+--- Return the Mastodon HTTP adapter address.
+---                              CM state
+op getMcAddress                : AttributeSet -> Address .
+eq getMcAddress(attrs, mcAddress: addr) = addr .
+eq getMcAddress(attrs) = nullAddr [owise] .
+
+--- Return the images accumulated for the current post batch.
+---                              CM state
+op getEncodedImages            : AttributeSet -> ByteSeqL .
+eq getEncodedImages(attrs, encodedImages: images:ByteSeqL) = images:ByteSeqL .
+eq getEncodedImages(attrs) = nilBS [owise] .
+
+--- Return admitted writes/fragments not yet eligible for a post.
+---                              CM state
+op getPendingFiles             : AttributeSet -> ByteSeqL .
 eq getPendingFiles(attrs, pendingFiles: FILES:ByteSeqL) = FILES:ByteSeqL .
 eq getPendingFiles(attrs) = nilBS [owise] .
 
---- Get pending files (that we want to send and are ready but may not get to.)
-op getReadyFiles : AttributeSet -> ByteSeqL .
+--- Return admitted writes/fragments eligible for a post.
+---                              CM state
+op getReadyFiles               : AttributeSet -> ByteSeqL .
 eq getReadyFiles(attrs, readyFiles: FILES:ByteSeqL) = FILES:ByteSeqL .
 eq getReadyFiles(attrs) = nilBS [owise] .
 
---- Get original request.
-op getW4c : AttributeSet -> Config .
+--- Return the request awaiting a reply, or null.
+---                              CM state
+op getW4c                      : AttributeSet -> Config .
 eq getW4c(attrs, w4c: REQUEST:Config) = REQUEST:Config .
 eq getW4c(attrs) = null [owise] .
 
-op getPostingWeird : AttributeSet -> Bool .
+--- Return the postingWeird attribute (Boolean), or false when absent.
+---                              CM state
+op getPostingWeird             : AttributeSet -> Bool .
 eq getPostingWeird(attrs, postingWeird: WEIRD:Bool) = WEIRD:Bool .
 eq getPostingWeird(attrs) = false [owise] .
 **********  CM BIDIR
 
-----                        Destini MasClient sndrcv 
-op mkCMSndRcvActor : Address Address Address Address 
-----                hashSnd hashRcv
-                     String String  -> Actor .
+--- Construct one per-HCS endpoint with the same conduit/write state as shared mode.
+---                              CM      ED      MC      IRC peer send tag recv tag
+op mkCMSndRcvActor             : Address Address Address Address  String   String   -> Actor .
 eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr, 
                   hashSnd,hashRcv) =
   < cmAddr : CMSndRcv |
@@ -128,7 +274,9 @@ eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr,
    sndHashTagAtts: initHashtagAttrs(hashSnd),
    pendingFiles: nilBS,
    socketWriteQueue: nilBS,
-   writeBlocked: false,
+   sharedBackend: false,
+   blockedStreams: nil,
+   raceboatWriteCtr: 0,
    readyFiles: nilBS,
    receivedChunks: nilBS,
    currentFrags: nilBS,
@@ -149,43 +297,56 @@ eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr,
   >
   .
 
- op getReceiverAddress : AttributeSet -> Address .
+--- Return the local IRC destination.
+---                              CM state
+op getReceiverAddress          : AttributeSet -> Address .
  eq getReceiverAddress(attrs, sndrcvAddress: addr)
     = addr .
  eq getReceiverAddress(attrs) = nullAddr [owise] .
 
 
- op getSndHashTagAttrs : AttributeSet -> AttributeSet .
+--- Return the send hashtag-manager state.
+---                              CM state
+op getSndHashTagAttrs          : AttributeSet -> AttributeSet .
  eq getSndHashTagAttrs((attrs, sndHashTagAtts: hattrs))
      = hattrs .
  eq getSndHashTagAttrs(attrs)  = noneAS [owise] .     
      
- op getRcvHashTagAttrs : AttributeSet -> AttributeSet .
+--- Return the receive hashtag-manager state.
+---                              CM state
+op getRcvHashTagAttrs          : AttributeSet -> AttributeSet .
  eq getRcvHashTagAttrs((attrs, rcvHashTagAtts: hattrs))
      = hattrs .
  eq getRcvHashTagAttrs(attrs)  = noneAS [owise] .     
- op getEarliestRcvTime : FloatList -> Float .
+--- Return the oldest pending write admission time, or zero.
+---                              admission times
+op getEarliestRcvTime          : FloatList       -> Float .
  eq getEarliestRcvTime(nilFloatList) = 0. .
  eq getEarliestRcvTime(rcvTime:Float :: rcvTimes::FloatList) = rcvTime:Float .
 
- op setSndHashTagAttrs : AttributeSet  AttributeSet 
-                       -> AttributeSet .
+--- Replace the send hashtag-manager state.
+---                              CM state     send tag state
+op setSndHashTagAttrs          : AttributeSet AttributeSet   -> AttributeSet .
  eq setSndHashTagAttrs((attrs, sndHashTagAtts: hattrs0),
                        hattrs)
      = attrs,  sndHashTagAtts: hattrs .
  eq setSndHashTagAttrs(attrs,hattrs) 
      = attrs,  sndHashTagAtts: hattrs [owise] .     
      
- op setRcvHashTagAttrs : AttributeSet  AttributeSet 
-                       -> AttributeSet .
+--- Replace the receive hashtag-manager state.
+---                              CM state     recv tag state
+op setRcvHashTagAttrs          : AttributeSet AttributeSet   -> AttributeSet .
  eq setRcvHashTagAttrs((attrs, rcvHashTagAtts: hattrs0),
                        hattrs)
      = attrs,  rcvHashTagAtts: hattrs .
  eq setRcvHashTagAttrs(attrs,hattrs ) 
      = attrs,  rcvHashTagAtts: hattrs [owise] .     
-
-  ops getCurrentSendHashtag getCurrentRecvHashtag
-    : AttributeSet -> ByteSeq .
+--- Return the current post hashtag.
+---                              CM state
+op getCurrentSendHashtag       : AttributeSet -> ByteSeq .
+--- Return the current fetch hashtag.
+---                              CM state
+op getCurrentRecvHashtag       : AttributeSet -> ByteSeq .
   eq getCurrentSendHashtag(attrs,
                             sndHashTagAtts: hattrs)
     = getCurrentHashtag(hattrs, getPostingWeird(attrs))
@@ -202,8 +363,12 @@ eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr,
     = hashTag("tagError")
     [ owise print "Cannot get current hashtag: no recv tag found in " attrs ]
   .
-
-  ops rollSendHashtag rollRecvHashtag : AttributeSet -> AttributeSet .
+--- Advance the send hashtag manager; fixed tags stay unchanged.
+---                              CM state
+op rollSendHashtag             : AttributeSet -> AttributeSet .
+--- Advance the receive hashtag manager; fixed tags stay unchanged.
+---                              CM state
+op rollRecvHashtag             : AttributeSet -> AttributeSet .
   eq rollSendHashtag(attrs,
                       sndHashTagAtts: hattrs)
     = (attrs,
