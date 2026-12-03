@@ -62,6 +62,38 @@ op tunnelAddress:_ : Address -> Attribute [ctor] .
 op w4c:_ : Config -> Attribute [ctor] . ---msg or null
 op replyTo:_ : Config -> Attribute [ctor] . ---- ""
 
+--- Each nonempty socket read has a 16-byte conduit ID and one package-type
+--- byte. Skyhook's single-producer fragment adds stream tag (4), counter (4),
+--- flags (1) and payload length (4), even with the deployed no-op encoder.
+--- This records byte count, not literal protocol bytes. The existing model
+--- posts one admitted read per object; it does not add fragmentation behavior.
+--- Additional plugin-specific body transformations are outside this accounting.
+op SKYHOOK-RACEBOAT-HEADER-BYTES : -> Nat .
+eq SKYHOOK-RACEBOAT-HEADER-BYTES = 16 + 1 + (4 + 4 + 1 + 4) .
+
+--- Attach wire-size metadata without constructing protocol header bytes.
+---                              application bytes
+op skyhookRaceboatPackage       : ByteSeq -> ByteSeq [ctor] .
+eq getSize(skyhookRaceboatPackage(bytes:ByteSeq))
+  = SKYHOOK-RACEBOAT-HEADER-BYTES + getSize(bytes:ByteSeq) .
+eq getHashString(skyhookRaceboatPackage(bytes:ByteSeq))
+  = getHashString(bytes:ByteSeq) .
+
+--- Remove the transport byte-count metadata before application delivery.
+---                              fetched bytes
+op getSkyhookRaceboatPayload    : ByteSeq -> ByteSeq .
+eq getSkyhookRaceboatPayload(skyhookRaceboatPackage(bytes:ByteSeq)) = bytes:ByteSeq .
+eq getSkyhookRaceboatPayload(bytes:ByteSeq) = bytes:ByteSeq [owise] .
+
+--- Return the local application endpoint without extracting read-only state.
+---                              CM state
+op getAppAddress               : AttributeSet -> Address .
+eq getAppAddress(attrs, appAddress: appAddr) = appAddr .
+--- Return the Skyhook endpoint used for a posted Raceboat package.
+---                              CM state
+op getTunnelAddress            : AttributeSet -> Address .
+eq getTunnelAddress(attrs, tunnelAddress: tunnelAddr) = tunnelAddr .
+
 
 **********  CMSimpleBi actor
 
@@ -198,14 +230,21 @@ mod CONTENT-MANAGER-SIMPLE-BI is
 
   ceq rbrcvActionQ(attrs, "post", msg0) = {attrs2,msg}
   if (to cmAddr from umAddr : actionQ(ract)) := msg0
-  /\ attrs0, (w4c: null), (replyTo: null), pendingFiles: byteseql
-    := attrs
-  /\ attrs1, (tunnelAddress: tunnelAddr) := attrs
+  /\ (attrs0,
+       w4c: null,
+       replyTo: null,
+       pendingFiles: byteseql) := attrs
   --- Assume that the S3 object has very large capacity (can store any IRC msg)
   --- so can just pack all the byte seqs without calling encode, which is meant
   --- for splitting data that may not fit.
-  /\ msg := (to tunnelAddr from cmAddr : SkyhookPostCmd(pack(byteseql)))
-  /\ attrs2 := attrs0, (w4c: msg), (replyTo: msg0), pendingFiles: nilBS
+  --- pendingFiles contains one admitted read, possibly several IRC messages.
+  --- Keep its package intact through PUT/storage/GET; add the header only once.
+  /\ msg := (to getTunnelAddress(attrs) from cmAddr :
+               SkyhookPostCmd(skyhookRaceboatPackage(pack(byteseql))))
+  /\ attrs2 := (attrs0,
+                w4c: msg,
+                replyTo: msg0,
+                pendingFiles: nilBS)
   /\ byteseql =/= nilBS
   .
 
@@ -234,13 +273,12 @@ mod CONTENT-MANAGER-SIMPLE-BI is
   ceq rbRcvFetchAck(attrs,msg0) = {cmAttrs1,msg msgs}
   if (to cmAddr from tunnelAddr : 
              SkyhookFetchAck(bytes)) := msg0
-  /\ attrs0, w4c: (to tunnelAddr from cmAddr : 
-                    SkyhookFetchCmd),
-       replyTo: (to cmAddr from umAddr : actionQ(ract))
-       := attrs
-  /\ attrs1, appAddress: appAddr := attrs
+  /\ (attrs0,
+       w4c: (to tunnelAddr from cmAddr : SkyhookFetchCmd),
+       replyTo: (to cmAddr from umAddr : actionQ(ract))) := attrs
   /\ msg := (to umAddr from cmAddr : actionR("ok"))
-  /\ msgs := unpackToMsgs(bytes, appAddr, cmAddr)
+  /\ msgs := unpackToMsgs(getSkyhookRaceboatPayload(bytes),
+                         getAppAddress(attrs), cmAddr)
   /\ cmAttrs1 := attrs0, w4c: null, replyTo: null
   .       
 
