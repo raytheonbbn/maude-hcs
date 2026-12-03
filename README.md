@@ -30,18 +30,18 @@ And please consider citing our work if you use it as part of your research.
 ```
 
 ## Requirements
-Requires python version `3.12.4`
+Requires python version `3.14.7`
 
 Create your preferred environment and activate it, for example
 
 For pyenv
 ```bash
-pyenv install 3.12.4
-pyenv local 3.12.4
+pyenv install 3.14.7
+pyenv local 3.14.7
 ```
 For conda
 ```bash
-conda create --name pwnd2 python=3.12.4
+conda create --name pwnd2 python=3.14.7
 conda activate pwnd2
 ```
 For virtual env
@@ -82,7 +82,7 @@ git reset .gitmodules
 git reset maude_hcs/deps/dns_formalization
 ```
 In the command above set `<branch>` either to `pwnd.43.rb1` to reproduce challenge problem 1 results, 
-or to `pwnd` for the latest version. 
+or to `PWND-084-flow_models` for the latest version. 
 
 The above should create a new file named sparse-checkout under 
   .git/modules/maude_hcs/deps/dns_formalization/info/ 
@@ -90,14 +90,27 @@ and tell it to only include certain directories such as `Maude/src`.
 
 At this point `git status` should show a clean start.
 
-To install, first install the dependency as a package called dns, we import as `Maude.*`
+For the latest versions of `maude-hcs`, you will need a custom version of Maude. It can be installed as a Python wheel like so:
+
+```shell
+pip install -U <WHEEL_FILE>
+```
+
+Otherwise, to install, first install the dependency as a package called dns, we import as `Maude.*`
 then install the `maude_hcs` as a package (with dependency on dns).
+
 
 ```shell
 cd maude_hcs/deps/dns_formalization
 pip install -e .
 cd ../../../
 pip install -e .
+```
+
+If you want to run the test framework, you'll need to replace the last line with this:
+
+```shell
+pip install -e ".[test]"
 ```
 
 ## Auto generate user models
@@ -420,7 +433,7 @@ QMaude returns the expected value for the quatex queries (μ), and the number of
 
 To run the tests, first install pytest in your environment.
 ```
-pip install -e .[test]
+pip install -e ".[test]"
 ```
 
 Then run the unit tests
