@@ -28,6 +28,39 @@
 ---
 --- MAUDE_HCS: end
 
+--- Raceboat Mastodon upgrade v1.4; Codex (GPT-6); 2026-12-02.
+--- User request:
+--- Consider main (do not mess with my local repository) and raceboat mastodon
+--- bidirectional. That version of Raceboat places one Raceboat server per
+--- Mastodon HCS under the IRC server. Therefore there are as many Raceboat
+--- servers as there are Mastodon HCSs. This set up is changing. Now, the
+--- Raceboat servers will be consolidated under the IRC servers (there are now
+--- more than one). The changes should be reflected in the artifacts on a run at
+--- `results/active_adversary/reference_architecture_config_logs_2026-11-23_21-21-26.zip`
+--- on the aws URL that I gave you. Develop a model upgrade for this Raceboat
+--- mastodon. If possible, do not duplicate the raceboat model to have a single
+--- raceboat model on top of the traditional multiple raceboat model. Allow the
+--- current model to have a single raceboat mode and a multiple raceboat mode (maybe
+--- by defining a new mkRaceboatServer() function). The model output should
+--- match the testbed artifacts. You can run new experiments if needed. You can
+--- also inspect the source code on the testbed, if you find it. Pay attention to
+--- the hashtags in use and let them be configurable as they may change from
+--- experiment to experiment. Keep the design simple; prefer modifying existing
+--- code to adding code. Use my style, which you will find in Mastodon, network,
+--- some of irc, etc. Upgrade the generator code as well. List the assumptions
+--- you made in upgrading the model and ask me to review them. Add this prompt
+--- to the raceboat code (in the rule file), your version, date.
+
+--- Consolidated mode is the default: one backend CM/HTTP/encoder/UM per
+--- IRC listener. Legacy per-HCS mode uses exactly the same package/queue rules.
+--- Existing IrcHcsFrame endpoint pairs identify independent blocked writes;
+--- they add neither endpoint actors nor extra simulated network connections.
+--- A package carries 17 bytes of framing, each data image reserves 13 bytes,
+--- and each image carries at most one package fragment. User-action pacing and
+--- startup timing retain main's behavior; timing mismatches are a separate task.
+--- Infrastructure latency remains supplied by the scenario YAML. CP4 IRC
+--- session/lifecycle behavior stays in the existing session model.
+
 set clear rules off .
 set print attribute off .
 set show advisories off .
@@ -108,6 +141,7 @@ vars tot remains remains0 ix  id : Nat .
 vars aAddr cmcAddr cmsAddr umAddr edAddr
      mcAddr mastodonClientAddr : Address .
 vars T : Float .
+vars srcEndpoint dstEndpoint : Address .
 vars mcResponse : Content .
 vars efile efrag efrag0 efrag1 image ht hashtag bytes EFRAG : ByteSeq .
 vars efilel efragl hashtagl images FILES IMAGES
@@ -123,16 +157,27 @@ vars mamodel : MAModel .
 
 ------------ Sender interface rule  --------------------------
 ----- rcv byteseq from iface actor
-rl [rbc-rcv-file] :
-{T, (to cmcAddr from aAddr :  bytes)}
-< cmcAddr : CMSndRcv | cmcAtts, 
-                       sndrcvAddress: aAddr >
+crl [rbc-rcv-file] :
+  {T, (to cmcAddr from aAddr : bytes)}
+  < cmcAddr : CMSndRcv | cmcAtts >
 =>
-< cmcAddr : CMSndRcv | receiveSocketBytes(cmcAtts, bytes, T),
-                       sndrcvAddress: aAddr >
-[print "(" T ") Raceboat client " cmcAddr " got socket bytes " bytes " from " aAddr ]
+  < cmcAddr : CMSndRcv | receiveSocketBytes(cmcAtts, bytes, T) >
+  if aAddr == getReceiverAddress(cmcAtts)
+    /\ not getSharedBackend(cmcAtts)
+  [print "(" T ") Raceboat client " cmcAddr " got socket bytes " bytes " from " aAddr ]
 .
 
+--- Accepted IRC endpoints share one backend, while each pair retains its own
+--- outstanding write and queue. No socket/endpoint actors are needed.
+crl [rbc-rcv-shared-file] :
+  {T, (to cmcAddr from srcEndpoint : IrcHcsFrame(srcEndpoint, dstEndpoint, bytes))}
+  < cmcAddr : CMSndRcv | cmcAtts >
+=>
+  < cmcAddr : CMSndRcv | receiveSocketBytes(cmcAtts,
+                         IrcHcsFrame(srcEndpoint, dstEndpoint, bytes), T) >
+  if getSharedBackend(cmcAtts)
+  [print "(" T ") Shared Raceboat " cmcAddr " got endpoint bytes from " srcEndpoint ]
+.
 
 ----------- Begin handle actionQ ------------------------
 
@@ -151,8 +196,9 @@ if {cmcAtts1,msgs} :=
 [print "(" T ") Raceboat cm " cmcAddr " got action request " ract " sending " msgs ]
 .
 
-op cmRcvActionQ : AttributeSet String Float Msg 
-                -> AttributeSetMsgs .
+--- Handle the existing post/fetch actions without changing their execution timing.
+---                              CM state     action type now   UM request
+op cmRcvActionQ                : AttributeSet String      Float Msg -> AttributeSetMsgs .
 ****eq cmRcvActionQ(attrs, "media",T, msg) = {attrs,null} [owise] .
 
 --- Post action request.
@@ -195,7 +241,9 @@ if {cmcAtts1,msgs} :=
 [print "(" T ") Raceboat client " cmcAddr " got Mastodon client response " mcResponse ", sends " msgs]
 .
 
-op cmRcvMCResponse : AttributeSet Msg Float -> AttributeSetMsgs .
+--- Dispatch an HTTP response and release completed writes only after post ACK.
+---                              CM state     HTTP reply now
+op cmRcvMCResponse             : AttributeSet Msg Float -> AttributeSetMsgs .
 eq cmRcvMCResponse(attrs,msg,T) = {attrs,null}
 [owise print "cmRcvMCResponse msg " msg " not understood."]
 .

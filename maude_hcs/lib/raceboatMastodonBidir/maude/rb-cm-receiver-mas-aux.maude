@@ -41,8 +41,12 @@ vars fragMx last accum : Nat .
 ---- accumulate efragments in sorted list
 ---- if efl is sorted by increasing ix
 ---- then addEfrags(efl0,efl) is sorted
-op addEfrags : ByteSeqL ByteSeqL -> ByteSeqL .
-op addEfrag : ByteSeq ByteSeqL ByteSeqL -> ByteSeqL .
+--- Merge fragments into their sorted receive list, dropping duplicates.
+---                              new fragments receive list
+op addEfrags                   : ByteSeqL      ByteSeqL     -> ByteSeqL .
+--- Insert one fragment in index order using the already visited prefix.
+---                              fragment remaining sorted prefix
+op addEfrag                    : ByteSeq ByteSeqL  ByteSeqL     -> ByteSeqL .
 
 eq addEfrags(nilBS,efl) = efl . 
 eq addEfrags(ef :: efl0, efl) =
@@ -70,20 +74,26 @@ eq addEfrag(efrag(bytes,tot,ix,l),
   .
 
 ---- efl is sorted by ix,  should have 0 1 ... last
-op efraglComplete? : ByteSeqL -> ByteSeqL . --- nil or efile
-op efraglComplete?X : ByteSeqL Nat -> Bool .
-op hasLastFrag : ByteSeqL -> ByteSeqL .
+--- Return a completed file, or nil when fragments remain missing.
+---                              fragments
+op efraglComplete?             : ByteSeqL -> ByteSeqL .
+--- Test that fragment indices are contiguous from the expected index.
+---                              fragments next index
+op isEfragListComplete         : ByteSeqL  Nat        -> Bool .
+--- Return the file when the final fragment reaches its expected size.
+---                              fragments
+op hasLastFrag                 : ByteSeqL -> ByteSeqL .
 
 eq efraglComplete?(efl) = 
-   (if efraglComplete?X(efl,0) 
+   (if isEfragListComplete(efl,0)
     then hasLastFrag(efl) 
     else nilBS
     fi) .
    
-eq efraglComplete?X(efrag(efile,tot,ix,l) :: efl, ix)
-     =  efraglComplete?X(efl, s ix) .
-eq  efraglComplete?X(nilBS, ix) = true .
-eq  efraglComplete?X(efl,ix) = false [owise] .
+eq isEfragListComplete(efrag(efile,tot,ix,l) :: efl, ix)
+     =  isEfragListComplete(efl, s ix) .
+eq  isEfragListComplete(nilBS, ix) = true .
+eq  isEfragListComplete(efl,ix) = false [owise] .
 
 eq hasLastFrag(efl :: efrag(efile,tot,ix,l)) 
    =
@@ -123,8 +133,9 @@ vars str : String .
 vars ract : Map{String,JV} .
 
 
-op srcvActionQ : AttributeSet String Msg
-                   -> AttributeSetMsgs . 
+--- Prepare a hashtag fetch and retain the requesting user action.
+---                              CM state     action type UM request
+op srcvActionQ                 : AttributeSet String      Msg        -> AttributeSetMsgs .
 
 ceq srcvActionQ(attrs,str,msg) = {attrs,msg0}
 if (to cmsAddr from umAddr : actionQ(ract)) := msg
@@ -153,7 +164,9 @@ vars  tag : Tag .
  ---- only fetching with weird hash tags
  
 --- Compare complete encoded images, including their embedded bytes.
-op hasProcessedImage : ByteSeq ByteSeqL -> Bool .
+--- Test membership in the complete encoded-image cache.
+---                              image   cached images
+op hasProcessedImage           : ByteSeq ByteSeqL      -> Bool .
 eq hasProcessedImage(image, image :: imagel) = true .
 eq hasProcessedImage(image, nilBS) = false .
 eq hasProcessedImage(image, bytes :: imagel)
@@ -161,7 +174,9 @@ eq hasProcessedImage(image, bytes :: imagel)
 .
 
 --- Keep new images in order, dropping repeats within the fetch as well.
-op newImageList : ByteSeqL ByteSeqL -> ByteSeqL .
+--- Return unprocessed images in fetch order, removing repeated images.
+---                              fetched images cached images
+op newImageList                : ByteSeqL       ByteSeqL      -> ByteSeqL .
 eq newImageList(nilBS,processed) = nilBS .
 eq newImageList(image :: imagel,processed)
   = (if hasProcessedImage(image,processed)
@@ -170,7 +185,9 @@ eq newImageList(image :: imagel,processed)
      fi)
 .
 
-op srcvFetchR : AttributeSet Msg -> AttributeSetMsgs .
+--- Decode only new images, or acknowledge an empty/cached fetch.
+---                              CM state     fetch reply
+op srcvFetchR                  : AttributeSet Msg         -> AttributeSetMsgs .
 eq srcvFetchR(attrs,msg) = {attrs,null} [owise] .
 
 ---- w Hashtag download no new images
@@ -206,7 +223,9 @@ if attrs0, processedImages: processed,
 
 var efileX : ByteSeqL .
  
-op srcvDecR : AttributeSet  Msg -> AttributeSetMsgs .
+--- Reassemble packages and deliver their frames to the correct IRC endpoint.
+---                              CM state     decode reply
+op srcvDecR                    : AttributeSet Msg          -> AttributeSetMsgs .
  ---- add efragl to current frags
  ----  clear w4c, clear replyTO
  ---- msg0 - status to umAddr
@@ -236,9 +255,7 @@ ceq srcvDecR((attrs,
                       else rollRecvHashtag(attrsTrans)
                     fi)
     /\ msgs := (to umAddr from cmsAddr : actionR("ok"))
-                unpackToMsgs(recombined:ByteSeqL,
-                             getReceiverAddress(attrsNext),
-                             cmsAddr)
+                deliverRaceboatBytes(attrsNext, cmsAddr, recombined:ByteSeqL)
   [ print "Raceboat " cmsAddr " received decoded payload " efragl ", adding to receive buffer." ]
 .
 
