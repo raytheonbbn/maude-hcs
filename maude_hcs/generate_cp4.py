@@ -490,14 +490,14 @@ def generate_experiment(
             "one_way_availability and analysis_window_size are retained as analysis metadata.",
             "The architecture YAML does not include the testbed's separate fault actions."])
     files = {**library.files, "test.maude": "\n".join(lines),
-             "test_run.maude": f"sload {quoted('test.maude')}\nrew initConfig .\nquit\n",
+             "test-run.maude": f"sload {quoted('test.maude')}\nrew initConfig .\nquit\n",
              "test_manifest.json": json.dumps(manifest, indent=2) + "\n"}
     # Build/validate everything before writing any experiment files.
     for relative, text in files.items():
         path = out / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    return GeneratedExperiment(out / f"test.maude", out / f"test_run.maude", out / f"test_manifest.json")
+    return GeneratedExperiment(out / f"test.maude", out / f"test-run.maude", out / f"test_manifest.json")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
