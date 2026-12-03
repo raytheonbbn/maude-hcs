@@ -228,7 +228,7 @@ def parse_cp4_config(
     """
     data = _mapping(value, "configuration")
     _keys(data, {"env", "conversation_duration", "max_start_delay", "one_way_availability",
-                 "analysis_window_size", "input_seed", "network", "irc_servers", "nodes",
+                 "analysis_window_size", "input_seed", "network", "irc_servers", "deployment", "nodes",
                  "tgen", "adversary"}, "configuration")
     for section in ("tgen", "adversary"):
         if _mapping(data.get(section) or {}, section):
