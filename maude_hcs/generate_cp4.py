@@ -7,7 +7,9 @@
 """Generate executable CP4 IRC/HCS experiments from reference-architecture YAML.
 
 Run ``python -m maude_hcs.generate_cp4 CONFIG --outDir OUTPUT``.  Each client
-connection and server edge owns a separate bidirectional HCS and IRC endpoint.
+connection and server edge owns a bidirectional HCS and IRC endpoint. Mastodon
+clients share one backend per IRC listener by default; listener server_mode
+can select a separate backend per HCS.
 The generator uses the existing protocol models, including their queues,
 polling and TCP/DNS behavior; it does not replace hidden channels with delays.
 """
@@ -287,6 +289,8 @@ def generate_experiment(
     events: list[str] = []
     connections: list[dict[str, Any]] = []
     client_manifest: list[dict[str, Any]] = []
+    mastodon_backends: dict[str, ChannelEmission] = {}
+    shared_mastodon_tags: set[str] = set()
 
     def connection(prefix, kind, left, right, left_net, right_net, cfg, srv_cfg, client=None,
                    *, start_webtunnel=True):
@@ -298,9 +302,28 @@ def generate_experiment(
             emission = None
         else:
             cmodel, smodel = library.channel_models(kind, cfg, srv_cfg)
+            mastodon_mode = srv_cfg.get("server_mode", "single") if client and kind == "mastodon" else "multiple"
+            if client and kind == "mastodon" and "server_mode" in cfg:
+                raise Cp4ConfigError("Mastodon server_mode belongs on the IRC server listener")
+            shared_mastodon = kind == "mastodon" and mastodon_mode == "single"
+            if shared_mastodon:
+                configured = srv_cfg.get("user_model_server", srv_cfg.get("user_model"))
+                if not configured or smodel != library.add(kind, configured)[2]:
+                    raise Cp4ConfigError("A shared Mastodon listener uses its configured server user model")
+            backend = mastodon_backends.get(right) if shared_mastodon else None
+            backend_name = right.removesuffix("Addr") if client and kind == "mastodon" else None
             emission = emit_channel(prefix, kind, left_ep, right_ep, left_net, right_net,
                                     cfg, srv_cfg, cmodel, smodel, stream_id=len(connections) + 1,
-                                    start_webtunnel=start_webtunnel)
+                                    start_webtunnel=start_webtunnel,
+                                    mastodon_server_mode=mastodon_mode,
+                                    mastodon_backend_name=backend_name, mastodon_backend=backend,
+                                    mastodon_server_app=right)
+            if shared_mastodon and backend is None:
+                tags = {emission.metadata["hashtag_send"], emission.metadata["hashtag_recv"]}
+                if tags & shared_mastodon_tags:
+                    raise Cp4ConfigError("Independent shared Mastodon listeners must use disjoint hashtag pairs")
+                shared_mastodon_tags.update(tags)
+                mastodon_backends[right] = emission
             channels.append(emission)
             addresses.update(emission.addresses)
         for local, peer, owner, side, network, peer_net, hcs in (
@@ -486,7 +509,7 @@ def generate_experiment(
             "Transport uses the existing analytical TCP model and iodine DNS fragmentation; no container processes are executed.",
             "Iodine includes the configured DNS network as a collapsed forwarding hop; recursive cache/root/TLD behavior is not instantiated. TCP setup uses a local authoritative lookup.",
             "Public S3/Mastodon services add no netem latency unless minio_net/mastodon_net is configured.",
-            "Each HCS connection has independent channel buffers and polling actors; public cover services and configured hashtags are shared.",
+            "Each IRC connection has independent frontend/session state. Mastodon listeners share backend buffers, HTTP, codec and pacing actors unless server_mode is multiple.",
             "one_way_availability and analysis_window_size are retained as analysis metadata.",
             "The architecture YAML does not include the testbed's separate fault actions."])
     files = {**library.files, f"{name}.maude": _format_maude(lines),

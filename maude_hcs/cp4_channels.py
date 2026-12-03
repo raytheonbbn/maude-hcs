@@ -67,17 +67,17 @@ class ChannelEmission:
     metadata: dict[str, Any] = field(default_factory=dict)
     user_model_bindings: dict[str, dict[str, str]] = field(default_factory=dict)
 
-    def add_actor(self, suffix: str, expression: str) -> str:
+    def add_actor(self, suffix: str, expression: str, *, prefix: str | None = None) -> str:
         protocol = _PROTOCOL_LABELS[self.channel_type]
         role = _ACTOR_ROLES.get(suffix, suffix)
-        actor = self.name + protocol + role + "Actor"
+        actor = (prefix or self.name) + protocol + role + "Actor"
         self.declarations.append(f"op {actor} : -> Actor .")
         self.equations.append(f"eq {actor} = {expression} .")
         self.actors.append(actor)
         return actor
 
-    def address(self, suffix: str) -> str:
-        address = self.name + suffix + "Addr"
+    def address(self, suffix: str, *, prefix: str | None = None) -> str:
+        address = (prefix or self.name) + suffix + "Addr"
         self.addresses.append(address)
         return address
 
@@ -127,6 +127,10 @@ def emit_channel(
     start_webtunnel: bool = True,
     s3_service: str = "s3SrvAddr",
     mastodon_service: str = "masSrvAddr",
+    mastodon_server_mode: str = "single",
+    mastodon_backend_name: str | None = None,
+    mastodon_backend: ChannelEmission | None = None,
+    mastodon_server_app: str | None = None,
 ) -> ChannelEmission:
     """Emit real HCS actors, without creating any IRC actors.
 
@@ -134,9 +138,12 @@ def emit_channel(
     from this channel's JSON action models.  They are required for Skyhook and
     Mastodon.  ``config`` contains the initiating endpoint configuration;
     ``server_config`` contains listener defaults from ``client_channels``.
-    Each invocation creates its own buffers, polling actors, DNS fragments,
-    TLS connection and endpoint addresses.
+    Each invocation creates frontend buffers and endpoint addresses. Other
+    channels also own their server state, DNS fragments and TLS connections.
     Disable ``start_webtunnel`` for backups that connect on their first message.
+    A cached ``mastodon_backend`` shares its server actors and pacing model.
+    ``mastodon_server_mode`` selects shared or per-HCS backend ownership. The
+    experiment generator defaults client-facing listeners to shared ownership.
     """
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
         raise ValueError(f"Invalid Maude channel prefix: {name!r}")
@@ -237,35 +244,68 @@ def emit_channel(
                             fetch_uuid=fetch_id, post_uuid=str(int(post_id) + 1))
 
     else:  # Mastodon
+        if mastodon_server_mode not in {"single", "multiple"}:
+            raise ValueError("Mastodon server_mode must be single or multiple")
+        shared = mastodon_server_mode == "single"
         out.load("raceboatMastodon/maude/enc-dec-actor.maude", "ENC-DEC")
         out.load("raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude", "CONTENT-MANAGER-BIDIR")
         out.load("mastodon/maude/probabilistic/mastodon.maude", "MASTODON")
         out.load("common/maude/user-action-actor.maude", "USER-ACTION-ACTOR")
-        left, right = out.address("ClientCm"), out.address("ServerCm")
-        client_http, server_http = out.address("ClientHttp"), out.address("ServerHttp")
-        client_ed, server_ed = out.address("ClientCodec"), out.address("ServerCodec")
-        client_um, server_um = out.address("ClientUm"), out.address("ServerUm")
-        # The listener reverses its send/receive tags for the initiating end.
-        send = str(cfg.get("hashtag_send", srv.get("hashtag_recv", name + "-up")))
-        recv = str(cfg.get("hashtag_recv", srv.get("hashtag_send", name + "-down")))
-        out.add_actor("ClientCm", f"mkCMSndRcvActor({left}, {client_ed}, {client_http}, {client_app}, {_string(send)}, {_string(recv)})")
-        out.add_actor("ServerCm", f"mkCMSndRcvActor({right}, {server_ed}, {server_http}, {server_app}, {_string(recv)}, {_string(send)})")
+        left = out.address("ClientCm")
+        client_http = out.address("ClientHttp")
+        client_ed = out.address("ClientCodec")
+        client_um = out.address("ClientUm")
+        tag_prefix = (mastodon_backend_name or name) if shared else name
+        listener_tags = shared and mastodon_backend_name
+        default_send = tag_prefix + "-down" if listener_tags else cfg.get("hashtag_recv", tag_prefix + "-down")
+        default_recv = tag_prefix + "-up" if listener_tags else cfg.get("hashtag_send", tag_prefix + "-up")
+        server_send = str(srv.get("hashtag_send", default_send)).removeprefix("#")
+        server_recv = str(srv.get("hashtag_recv", default_recv)).removeprefix("#")
+        send = str(cfg.get("hashtag_send", server_recv)).removeprefix("#")
+        recv = str(cfg.get("hashtag_recv", server_send)).removeprefix("#")
+        if not all(tag and "#" not in tag and not any(c.isspace() for c in tag)
+                   for tag in (send, recv, server_send, server_recv)):
+            raise ValueError("Mastodon hashtags must be nonempty bare tags or have one leading #")
+        if send == recv:
+            raise ValueError("Mastodon send and receive hashtags must differ")
+        if shared and (send != server_recv or recv != server_send):
+            raise ValueError("Mastodon client hashtags must be the inverse of its shared listener pair")
+        out.add_actor("ClientCm", f"mkRaceboatClient({left}, {client_ed}, {client_http}, {client_app}, {_string(send)}, {_string(recv)})")
         out.add_actor("ClientHttp", f"makeMastodonClient({client_http}, {mastodon_service}, {left})")
-        out.add_actor("ServerHttp", f"makeMastodonClient({server_http}, {mastodon_service}, {right})")
         images = " :: ".join(f"image({i}, 190000, 3000)" for i in range(1, 11))
         out.add_actor("ClientCodec", f"makeDestiniActor({client_ed}, {images})")
-        out.add_actor("ServerCodec", f"makeDestiniActor({server_ed}, {images})")
         client_um_actor = out.add_actor("ClientUm", f"mkUMactor({client_um}, {client_model}, {left})")
-        server_um_actor = out.add_actor("ServerUm", f"mkUMactor({server_um}, {server_model}, {right})")
-        out.user_model_bindings.update(
-            client=dict(actor=client_um_actor, address=client_um, model=client_model, target=left),
-            server=dict(actor=server_um_actor, address=server_um, model=server_model, target=right),
-        )
+        out.user_model_bindings["client"] = dict(
+            actor=client_um_actor, address=client_um, model=client_model, target=left)
         out.start(client_um, 'actionR("ok")')
-        out.start(server_um, 'actionR("ok")')
-        out.network_endpoints.update({client_http: client_network, server_http: server_network})
+        out.network_endpoints[client_http] = client_network
+        if mastodon_backend is None:
+            prefix = mastodon_backend_name if shared else None
+            right = out.address("ServerCm", prefix=prefix)
+            server_http = out.address("ServerHttp", prefix=prefix)
+            server_ed = out.address("ServerCodec", prefix=prefix)
+            server_um = out.address("ServerUm", prefix=prefix)
+            app = mastodon_server_app if shared and mastodon_server_app else server_app
+            mode = "true" if shared else "false"
+            out.add_actor("ServerCm", f"mkRaceboatServer({right}, {server_ed}, {server_http}, {app}, {_string(recv)}, {_string(send)}, {mode})", prefix=prefix)
+            out.add_actor("ServerHttp", f"makeMastodonClient({server_http}, {mastodon_service}, {right})", prefix=prefix)
+            out.add_actor("ServerCodec", f"makeDestiniActor({server_ed}, {images})", prefix=prefix)
+            server_um_actor = out.add_actor("ServerUm", f"mkUMactor({server_um}, {server_model}, {right})", prefix=prefix)
+            out.user_model_bindings["server"] = dict(
+                actor=server_um_actor, address=server_um, model=server_model, target=right)
+            out.start(server_um, 'actionR("ok")')
+            out.network_endpoints[server_http] = server_network
+        else:
+            right = mastodon_backend.server_endpoint
+            out.user_model_bindings["server"] = mastodon_backend.user_model_bindings["server"]
+            if out.user_model_bindings["server"]["model"] != server_model:
+                raise ValueError("A shared Mastodon listener must use one server user model")
+            if (send, recv) != (mastodon_backend.metadata["hashtag_send"],
+                               mastodon_backend.metadata["hashtag_recv"]):
+                raise ValueError("A shared Mastodon listener must use one hashtag pair")
         out.shared_services.add("mastodon")
-        out.metadata.update(hashtag_send=send, hashtag_recv=recv)
+        out.metadata.update(hashtag_send=send, hashtag_recv=recv,
+                            server_mode=mastodon_server_mode, server_content_manager=right)
 
     out.client_endpoint, out.server_endpoint = left, right
     out.declarations.insert(0, "ops " + " ".join(out.addresses) + " : -> Address .")
