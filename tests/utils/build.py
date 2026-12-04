@@ -4,12 +4,15 @@ import random
 import uuid
 import os
 import logging
+import math
 
 from pathlib import Path
 from argparse import Namespace
 
 from maude_hcs.main import handle_command
 from maude_hcs.lib import GLOBALS
+from maude_hcs.generate_cp4 import load_cp4_config
+from maude_hcs.generate_quatex import write_all_queries_to_file, QueryGroup, Config as QuatexConfig
 
 from .context import BuildConfig, RunConfig
 
@@ -75,6 +78,7 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
     for dir, proto in build_cfg.markov_v2_dirs:
         batch_convert_dir_v2(build_dir / dir, proto)
 
+
     if run_cfg.override_run_time is not None:
         slimit = run_cfg.override_run_time
     else:
@@ -82,7 +86,11 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
 
     args = Namespace(
         verbose=True,
-        command='generate',
+        command='generate-cp4' if gen_args.cp4 else 'generate',
+        user_models_dir=str(build_dir / "user_models"),
+        seed=0,
+        workload_start=None,
+        workload_dir=None,
         yaml_file=str(build_dir / params.yaml_filename),
         quatex=True,
         baselineTime=params.baseline_time,
@@ -90,7 +98,7 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
         hcsDelay=params.hcs_delay,
         tgenDelay=params.tgen_delay,
         outDir=str(build_dir),
-        scenarioName='test',
+        scenarioName='hcs_test',
         notgens=params.no_tgens,
         force_observer=True,
 
@@ -103,6 +111,20 @@ def build(build_cfg: BuildConfig, run_cfg: RunConfig, src_dir: Path, build_dir: 
     )
 
     handle_command(args.command, None, args)
+
+    # For cp4 we generate quatex separately
+    if gen_args.cp4:
+        yaml_config = load_cp4_config(build_dir / f"{build_cfg.name}.yaml")
+        q_cfg = QuatexConfig(
+            feats={}, vants=[], clients=[],
+            window_size=int(yaml_config.analysis_window_size),
+            delay=int(yaml_config.max_start_delay),
+            max_win=math.floor(slimit / yaml_config.analysis_window_size),
+
+            # Take out availability (MTBF) since we aren't using it for cp4
+            group = QueryGroup.PERFORMANCE & (~QueryGroup.AVAILABILITY),
+        )
+        write_all_queries_to_file(q_cfg, build_dir / "test.quatex")
 
     with open(build_dir / 'test-env.maude', 'w') as f:
         f.write(TEST_ENV)

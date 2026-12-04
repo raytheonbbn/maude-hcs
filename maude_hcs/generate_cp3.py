@@ -19,10 +19,10 @@ import json
 import shutil
 from maude_hcs.lib import GLOBALS
 
-from .generate_quatex import Config, write_all_queries_to_file
+from .generate_quatex import Config, QueryGroup, write_all_queries_to_file
 
 IMAGE_SIZE = 190000
-smc_mod_name = "HCS_TEST"
+smc_mod_name = "TEST"
 MAX_BL_SIZE = 10000.0 # max list size
   
 # Define the features as a list of strings to make them easily reusable and modifiable
@@ -329,7 +329,7 @@ def gen_addresses_file(hcs_nodes, tgen_instances, net_id_map, scenario_name, not
     L("--- cl[N] refers to the NetId of the client network N")
     L("")
     
-    mod_name = scenario_name.upper().replace("_", "-")
+    mod_name = "TEST"
     L(f"mod {mod_name}-ADDRESSES is")
     L("  inc STRUCTURED-ADDRESSES .")
     L("")
@@ -742,7 +742,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L("")
 
     L("--- Address mapping")
-    L(f"sload {scenario_name}_addresses")
+    L(f"sload test_addresses")
     L("")
     
     L("--- Visibility map (needed for SMC)")
@@ -754,7 +754,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L(f"sload {GLOBALS.LIB_DIR}/smc-baseline/baseline-actor")
     L("")
 
-    mod_name = scenario_name.upper().replace("_", "-")
+    mod_name = "TEST"
     emit_transport_module(L, mod_name, hcs_nodes, tgen_instances, transport_mode)
     emit_dns_policy_module(L, mod_name, hcs_nodes, tgen_instances)
     L(f"mod {mod_name} is")
@@ -1679,7 +1679,7 @@ def gen_baselineEq(scenario_name):
     L("")
     L("")
     
-    mod_name = scenario_name.upper().replace("_", "-")
+    mod_name = "TEST"
     suffix = "BASELINE-EQ"
     L(f"mod {mod_name}-{suffix} is")    
     L("  inc SMC-BASELINE-SHARED .")
@@ -1704,16 +1704,16 @@ def gen_baselineOrRun_file(scenario_name, isBaseline=True, perf=False, baseline_
         # we are generating baselines insside <out_dir>/baselines so we need ../ in paths
         prefix = "../"
     
-    L(f"sload {prefix}{scenario_name}")
+    L(f"sload {prefix}TEST")
     L(f"sload {prefix}{GLOBALS.LIB_DIR}/smc/smc_cp3-refactored")
     if not perf:
         L("")
         if not isBaseline:
             eqSuffix = ""
-            L(f"sload {scenario_name}-baseline-eq{eqSuffix}")    
+            L(f"sload test-baseline-eq{eqSuffix}")    
         L("")
     
-    mod_name = scenario_name.upper().replace("_", "-")    
+    mod_name = "TEST"  
     # suffix = "-BASELINE" if isBaseline else ""
     suffix = "" # Changing the module name breaks SMC
     if feature and vpt:
@@ -1863,7 +1863,7 @@ def generate(args: argparse.Namespace):
 
     # Generate addresses file
     addr_content, hcs_client_ids = gen_addresses_file(hcs_nodes, tgen_instances, net_id_map, scenario_name, args.notgens)
-    addr_path = os.path.join(out_dir, f"{scenario_name}_addresses.maude")
+    addr_path = os.path.join(out_dir, f"test_addresses.maude")
     with open(addr_path, "w") as f:
         f.write(addr_content)
     logger.info("\nWrote %s (%s) lines)", addr_path, len(addr_content.splitlines()))
@@ -1876,7 +1876,7 @@ def generate(args: argparse.Namespace):
         perf=args.perf, force_observer=args.force_observer, notgens=args.notgens,
         transport_mode=getattr(args, "transport", "tcp"),
     )
-    main_path = os.path.join(out_dir, f"{scenario_name}.maude")
+    main_path = os.path.join(out_dir, f"test.maude")
     with open(main_path, "w") as f:
         f.write(main_content)
     logger.info("Wrote %s %s lines", main_path, len(main_content.splitlines()))
@@ -1895,7 +1895,7 @@ def generate(args: argparse.Namespace):
                   "The shared DNS name models lookup completion; TCP retains the message destination.",
                   "TGEN protocol compatibility is not guaranteed by generation."],
     }
-    Path(out_dir, f"{scenario_name}-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    Path(out_dir, f"test-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     all_clients = get_client_lst(hcs_client_ids)
 
@@ -1903,18 +1903,27 @@ def generate(args: argparse.Namespace):
     logger.warning("Vantage points: %s", maude_vpts)
     logger.info("Clients: %s", all_clients)
 
+    qgroup = QueryGroup.ALL
+    if args.perf: qgroup = QueryGroup.PERFORMANCE
+    if args.confidentiality: qgroup = QueryGroup.CONFIDENTIALITY
+
     # Write queries to chosen quatex file path
     if args.quatex:
-        quatex_filename = f"{scenario_name}.quatex"    
-        quatex_path = os.path.join(out_dir, quatex_filename)
         max_win = math.floor(run_time/analysis_window_size)
         assert max_win > 0, "max_win is zero, so no quatex queries would be generated! Are you sure you set the experiment duration high enough?"
-        write_all_queries_to_file(Config(selected_feats, maude_vpts, all_clients, window_size=int(analysis_window_size), max_win=int(max_win), delay=int(delay), perf_only=args.perf, conf_only=args.confidentiality), Path(quatex_path))
-        logger.info("Wrote quatex queries to %s: max_win: %s, delay: %s", quatex_path, max_win, delay)
+        write_all_queries_to_file(
+            Config(
+                feats=selected_feats, vants=maude_vpts, clients=all_clients,
+                delay=int(delay), window_size=int(analysis_window_size), max_win=int(max_win),
+                group=qgroup
+            ),
+            Path(os.path.join(out_dir, "test.quatex"))
+        )
+        logger.info("Wrote quatex queries to test.quatex: max_win: %s, delay: %s", max_win, delay)
 
     # Generate baseline file    
     if baseline_time is not None:
-        baseline_filename_no_ext = f"{scenario_name}-baseline-{baseline_time}"
+        baseline_filename_no_ext = f"test-baseline-{baseline_time}"
 
         if args.parallelizeBaseline:
             baselines_dir = os.path.join(out_dir, "baselines")
@@ -1946,7 +1955,7 @@ def generate(args: argparse.Namespace):
 
             # Generate the baseline eq
             baselin_eq_content = gen_baselineEq(scenario_name)
-            eq_filename = f"{scenario_name}-baseline-eq-tmp.maude"
+            eq_filename = f"test-baseline-eq-tmp.maude"
             eq_path = os.path.join(out_dir, eq_filename)
             with open(eq_path, "w") as f:
                 f.write(baselin_eq_content)    
@@ -1955,7 +1964,7 @@ def generate(args: argparse.Namespace):
     # Generate run file
     run_content = gen_baselineOrRun_file(scenario_name, isBaseline=False, perf=args.perf, run_time=run_time+delay)
 
-    run_filename = f"{scenario_name}-run.maude"    
+    run_filename = f"test-run.maude"    
     run_path = os.path.join(out_dir, run_filename)
     with open(run_path, "w") as f:
         f.write(run_content)    

@@ -1,77 +1,32 @@
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import logging
+from enum import Flag, auto
 
 logger = logging.getLogger(__name__)
 
-# WINDOW_SIZE = 60
-# SLIDING_WINDOW_SIZE = 60
-# BIN_SIZE = 10
-# HCS_DELAY = 0
-# MAX_WIN = 2
+class QueryGroup(Flag):
+    """Indicates which group(s) of queries we should generate"""
+    LATENCY = auto()
+    GOODPUT = auto()
+    INTEGRITY = auto()
+    AVAILABILITY = auto()
+    CONFIDENTIALITY = auto()
+    PERFORMANCE = LATENCY | GOODPUT | INTEGRITY | AVAILABILITY
+    ALL = CONFIDENTIALITY | PERFORMANCE
 
-# ['dnsQueryRate', 'tcpOutPktRate', 'tcpInPktRate', 'tcpOutToInPktRate', 'tcpPktSizeStdDev', 'tcpPktSize', 'tcpPktInterarrival', 'tcpDirectionChange']
-# ['ixpN', 'cl[1]', 'cl[2]', 'cl[3]', 'cl[4]', 'cl[5]', 'srvN', 'masN']
-# ['wtCl1IrcAddr', 'wtCl2IrcAddr', 'skyCl3IrcAddr', 'skyCl4IrcAddr', 'obfsCl5IrcAddr', 'obfsCl6IrcAddr', 'iodCl7IrcAddr', 'iodCl8IrcAddr', 'masCl9IrcAddr']
-
-FEATS = {
-    "dnsQueryRate": "dns_query_rate",
-    # "dnsQuerySize": "dns_query_size_mean",
-    # "dnsRespSize": "dns_response_size_mean",
-    # "tcpUpRate": "tcp_upload_rate",
-    # "tcpDownRate": "tcp_download_rate",
-    # "tcpUpToDownRate": "tcp_upload_download_ratio",
-    "tcpOutPktRate": "tcp_outgoing_packet_rate",
-    "tcpInPktRate": "tcp_incoming_packet_rate",
-    "tcpOutToInPktRate": "tcp_packet_upload_download_ratio",
-    "tcpPktSizeStdDev": "packet_size_std_dev",
-    "tcpPktSize": "packet_size_mean",
-    "tcpPktInterarrival": "packet_interarrival_mean",
-    "tcpDirectionChange": "direction_change_count",
-    # "tcpActiveFlow": "active_flow_count",
-    # "tcpNewCnx": "tcp_new_conn_count",
-}
-
-VANTAGES = [
-   "ixpN",
-   "masN",
-#    "dnsN",
-#    "minN",
-   "srvN",
-   "cl[1]",
-   "cl[2]",
-   "cl[3]",
-   "cl[4]",
-   "cl[5]",
-]
-
-CLIENTS = [
-   "wtCl1IrcAddr",
-   "wtCl2IrcAddr",
-   "skyCl3IrcAddr",
-   "skyCl4IrcAddr",
-   "obfsCl5IrcAddr",
-   "obfsCl6IrcAddr",
-   "iodCl7IrcAddr",
-   "iodCl8IrcAddr",
-   "masCl9IrcAddr"
-]
-
-@dataclass
+@dataclass(kw_only=True)
 class Config:
-    feats: dict[str, str]
-    vants: list[str]
-    clients: list[str]
+    feats: dict[str, str] = field(default_factory=dict)
+    vants: list[str] = field(default_factory=list)
+    clients: list[str] = field(default_factory=list)
 
-    window_size: int = 900
-    sliding_window_size: int = 60
-    bin_size: int = 10
     delay: int = 0
-    max_win: int = 12
+    window_size: int = 900
+    max_win: int = 10
 
-    perf_only: bool = False
-    conf_only: bool = False
+    group: QueryGroup = QueryGroup.ALL
 
 class Lines:
   def __init__(self, *args, indent=0):
@@ -95,7 +50,6 @@ class Lines:
 def int_to_float_str(i: int) -> str:
    return f"{i:.1f}"
 
-# return real start, real end, then what? just start ad end i guess
 def get_prefix_start_end(cfg: Config, win: int, cum: bool) -> tuple[str, int, int]:
     if cum:
         prefix = "cumulative"
@@ -108,8 +62,6 @@ def get_prefix_start_end(cfg: Config, win: int, cum: bool) -> tuple[str, int, in
     return (prefix, start, end)
 
 def mk_latency_query_chunk(cfg: Config, win: int, cum: bool) -> Lines:
-    if cfg.conf_only:
-        return Lines()
     prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
     real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
     if win == 0 and not cum:
@@ -122,12 +74,20 @@ def mk_latency_query_chunk(cfg: Config, win: int, cum: bool) -> Lines:
         f'eval E[s.rval("getPercentileLatency(getMonitor(C), {real_start}, {real_end}, 50)")]; // {prefix} latency50 {i_start} {i_end}',
         f'eval E[s.rval("getPercentileLatency(getMonitor(C), {real_start}, {real_end}, 75)")]; // {prefix} latency75 {i_start} {i_end}',
         f'eval E[s.rval("getMaxLatency(getMonitor(C), {real_start}, {real_end})")]; // {prefix} latency100 {i_start} {i_end}',
+    )
+
+def mk_goodput_query_chunk(cfg: Config, win: int, cum: bool) -> Lines:
+    prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
+    real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
+    if win == 0 and not cum:
+        # this indep is a duplicate of cum 
+        logger.info("skipping independent win %s: %s", win, prefix)
+        return Lines()
+    return Lines(
         f'eval E[s.rval("getGoodput(getMonitor(C), {real_start}, {real_end})")]; // {prefix} goodput {i_start} {i_end}',
     )
 
 def mk_global_integrity_chunk(cfg: Config, win: int, cum: bool) -> Lines:
-    if cfg.conf_only:
-        return Lines()
     prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
     real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
     if win == 0 and not cum:
@@ -139,8 +99,6 @@ def mk_global_integrity_chunk(cfg: Config, win: int, cum: bool) -> Lines:
     )
    
 def mk_client_integrity_chunk(cfg: Config, win: int, cum: bool, client: str) -> Lines:
-    if cfg.conf_only:
-        return Lines()
     prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
     real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
     if win == 0 and not cum:
@@ -152,8 +110,6 @@ def mk_client_integrity_chunk(cfg: Config, win: int, cum: bool, client: str) -> 
     )
 
 def mk_availability_chunk(cfg: Config, win: int, cum: bool) -> Lines:
-    if cfg.conf_only:
-        return Lines()
     prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
     real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
     if win == 0 and not cum:
@@ -164,35 +120,16 @@ def mk_availability_chunk(cfg: Config, win: int, cum: bool) -> Lines:
         f'eval E[s.rval("getMTBF(getMonitor(C), 16.0, {real_start}, {real_end})")]; // {prefix} availability {i_start} {i_end}',
     )
 
-def mk_vantage_point_chunk(cfg: Config, win: int, cum: bool, vantage: str, feat: str, tag_name: str) -> Lines:
-    if cfg.perf_only:
-       return Lines()
-    prefix, i_start, i_end = get_prefix_start_end(cfg, win, cum)
-    real_start, real_end = int_to_float_str(i_start + cfg.delay), int_to_float_str(i_end + cfg.delay)
-    slide_win = f"{cfg.sliding_window_size:.1f}"
-    bin_size = f"{cfg.bin_size:.1f}"
-    tag = f'// {prefix} {tag_name} {i_start} {i_end} {vantage}'
-    if win == 0 and not cum:
-       # this indep is a duplicate of cum 
-       logger.info("skipping independent win %s: %s", win, tag)
-       return Lines()
-    return Lines(
-        f'eval E[s.rval("getCUSUMZt(getAdversary(C), {vantage}, {feat}, {real_start}, {real_end}, {slide_win}, {bin_size})")]; {tag}'
-    )
-
 def all_queries(cfg: Config) -> Lines:
     win_range = range(cfg.max_win)
     bool_range = [True, False]
 
     return Lines(
-       *[mk_latency_query_chunk(cfg, win, True) for win in win_range],
-       *[mk_global_integrity_chunk(cfg, win, True) for win in win_range],
-       *[mk_client_integrity_chunk(cfg, win, True, client) for win in win_range for client in cfg.clients],
-       *[mk_availability_chunk(cfg, win, True) for win in win_range],
-       *[mk_vantage_point_chunk(cfg, win, True, vant, feat, tag)
-            for win in win_range
-            for vant in cfg.vants
-            for (feat, tag) in cfg.feats.items()],
+       *[mk_latency_query_chunk(cfg, win, True) for win in win_range] if cfg.group & QueryGroup.LATENCY else [],
+       *[mk_goodput_query_chunk(cfg, win, True) for win in win_range] if cfg.group & QueryGroup.GOODPUT else [],
+       *[mk_global_integrity_chunk(cfg, win, True) for win in win_range] if cfg.group & QueryGroup.INTEGRITY else [],
+       *[mk_client_integrity_chunk(cfg, win, True, client) for win in win_range for client in cfg.clients] if cfg.group & QueryGroup.INTEGRITY else [],
+       *[mk_availability_chunk(cfg, win, True) for win in win_range] if cfg.group & QueryGroup.AVAILABILITY else [],
     )
 
 def write_all_queries_to_file(cfg: Config, path: Path):
@@ -201,5 +138,35 @@ def write_all_queries_to_file(cfg: Config, path: Path):
 
 if __name__ == "__main__":
     output_file = sys.argv[1]
-    cfg = Config(FEATS, VANTAGES, CLIENTS, delay=10, max_win=4)
+    feats = {
+        "dnsQueryRate": "dns_query_rate",
+        "dnsQuerySize": "dns_query_size_mean",
+        "dnsRespSize": "dns_response_size_mean",
+        "tcpUpRate": "tcp_upload_rate",
+        "tcpDownRate": "tcp_download_rate",
+        "tcpUpToDownRate": "tcp_upload_download_ratio",
+        "tcpOutPktRate": "tcp_outgoing_packet_rate",
+        "tcpInPktRate": "tcp_incoming_packet_rate",
+        "tcpOutToInPktRate": "tcp_packet_upload_download_ratio",
+        "tcpPktSizeStdDev": "packet_size_std_dev",
+        "tcpPktSize": "packet_size_mean",
+        "tcpPktInterarrival": "packet_interarrival_mean",
+        "tcpDirectionChange": "direction_change_count",
+        "tcpActiveFlow": "active_flow_count",
+        "tcpNewCnx": "tcp_new_conn_count",
+    }
+    vants = [
+        "ixpN",
+        "masN",
+        "dnsN",
+        "minN",
+        "srvN",
+        "cl[1]",
+        "cl[2]",
+        "cl[3]",
+        "cl[4]",
+        "cl[5]",
+    ]
+    clients = []
+    cfg = Config(feats=feats, vants=vants, clients=clients)
     write_all_queries_to_file(cfg, Path(output_file))
