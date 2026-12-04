@@ -1,7 +1,7 @@
 --- Four normalized FlowMap cases: 1 flow / 2 packets, 1 flow / 10 packets,
 --- 2 flows / 4 packets, and 2 flows / 20 packets, counting both directions.
 --- Keep the current feature module beside this file as flow-features-cp4.maude.
---- Assertions compare all 22 features and the four aggregate statistics.
+--- Assertions compare the start offset, all 22 features, and four aggregate statistics.
 --- Fixtures use fixed irregular sizes and times; no random generation at runtime.
 --- Each direction's TPktList is ordered by Ts, the first field of tp(...).
 --- The [forward, backward] pair is two separate lists, not one global ordering.
@@ -22,7 +22,7 @@ mod FLOW-FEATURES-CP4-TEST is
        fid(featureServer, featureClient, TestConnection)) = true .
   eq isChannelFlow(TestLabel, TestFlow) = false [owise] .
 
-  vars TX TY : Float .
+  vars TX TY ActualStartOffsetMs ExpectedStartOffsetMs : Float .
   vars TF TG : FlowValues .
   vars TS TT : FlowSamples .
   var TId : FlowId .
@@ -88,8 +88,10 @@ mod FLOW-FEATURES-CP4-TEST is
   eq sameFeatures(TF, TG) = false [owise] .
   op sameSamples : FlowSamples FlowSamples -> Bool .
   eq sameSamples(noFlowSamples, noFlowSamples) = true .
-  eq sameSamples(flowSample(TId, TF) TS, flowSample(TId, TG) TT) =
-    sameFeatures(TF, TG) and sameSamples(TS, TT) .
+  eq sameSamples(flowSample(TId, ActualStartOffsetMs, TF) TS,
+                 flowSample(TId, ExpectedStartOffsetMs, TG) TT) =
+    near(ActualStartOffsetMs, ExpectedStartOffsetMs)
+    and sameFeatures(TF, TG) and sameSamples(TS, TT) .
   eq sameSamples(TS, TT) = false [owise] .
   --- Test-only matchers for positional output; compare counts exactly and
   --- Float values within tolerance. Aggregate order is count, rate, packets, bytes.
@@ -193,27 +195,41 @@ mod FLOW-FEATURES-CP4-TEST is
   eq testSingleFlow2Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
     aggregateStats(1, 0.09090909090909091, 2, 1048),
-    flowSample(fid(featureServer, featureClient, 20), expectedSingleFlow2)) .
+    flowSample(fid(featureServer, featureClient, 20), 570.0, expectedSingleFlow2)) .
 
   op testSingleFlow10Packets : -> Bool .
   eq testSingleFlow10Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", singleFlow10Packets, 0.0, 11.0),
     aggregateStats(1, 0.09090909090909091, 10, 5506),
-    flowSample(fid(featureServer, featureClient, 10), expectedSingleFlow10)) .
+    flowSample(fid(featureServer, featureClient, 10), 440.0, expectedSingleFlow10)) .
 
   op testTwoFlows4Packets : -> Bool .
   eq testTwoFlows4Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", twoFlows4Packets, 0.0, 11.0),
     aggregateStats(2, 0.18181818181818182, 4, 2330),
-    flowSample(fid(featureServer, featureClient, 20), expectedSingleFlow2)
-    flowSample(fid(featureServer, featureClient, 21), expectedSecondFlow2)) .
+    flowSample(fid(featureServer, featureClient, 20), 570.0, expectedSingleFlow2)
+    flowSample(fid(featureServer, featureClient, 21), 3460.0, expectedSecondFlow2)) .
 
   op testTwoFlows20Packets : -> Bool .
   eq testTwoFlows20Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", twoFlows20Packets, 0.0, 11.0),
     aggregateStats(2, 0.18181818181818182, 20, 11536),
-    flowSample(fid(featureServer, featureClient, 10), expectedSingleFlow10)
-    flowSample(fid(featureServer, featureClient, 11), expectedSecondFlow10)) .
+    flowSample(fid(featureServer, featureClient, 10), 440.0, expectedSingleFlow10)
+    flowSample(fid(featureServer, featureClient, 11), 790.0, expectedSecondFlow10)) .
+
+  --- Only the reply is observed in [1.0, 3.0). Its Tx is 2.43 s.
+  op testWindowRelativeStart : -> Bool .
+  eq testWindowRelativeStart = sameResult(
+    getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 1.0, 3.0),
+    aggregateStats(1, 0.0, 1, 911),
+    flowSample(fid(featureServer, featureClient, 20), 1430.0,
+      flowFeatures(
+        0.0, 0, 1, 0, 911,
+        0.0, 0.0, 0.0, 0.0,
+        911.0, 0.0, 911.0, 911.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0))) .
 
   --- Check the input contract without assuming Tx or Tr ordering.
   vars FirstPacket SecondPacket : TPkt .
@@ -245,7 +261,7 @@ mod FLOW-FEATURES-CP4-TEST is
 
   --- Retain the existing combined-check name for convenience.
   op testAll22 : -> Bool .
-  eq testAll22 = testFourFlowCases .
+  eq testAll22 = testFourFlowCases and testWindowRelativeStart .
 endm
 
 --- Inspect the aggregate statistics and sample rows for each requested case.
@@ -265,3 +281,4 @@ red in FLOW-FEATURES-CP4-TEST : testTwoFlows4Packets .
 red in FLOW-FEATURES-CP4-TEST : testTwoFlows20Packets .
 red in FLOW-FEATURES-CP4-TEST : testFourFlowCases .
 red in FLOW-FEATURES-CP4-TEST : testTsOrder .
+red in FLOW-FEATURES-CP4-TEST : testWindowRelativeStart .
