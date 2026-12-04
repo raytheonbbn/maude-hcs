@@ -4,7 +4,7 @@
 --- Channel membership is provided by the scenario's isChannelFlow(label,fid).
 --- Input keys must be unique; each connection has one forward new? = true marker.
 --- Window is [Tstart, Tend); selected observation times are sorted for PIAT.
---- Time input is seconds; duration and PIAT output are milliseconds.
+--- Time input is seconds; start offsets, duration, and PIAT are milliseconds.
 --- Standard deviation is population standard deviation; empty statistics are zero.
 ---
 --- vp must have sort Vpt from FLOW-MAP. Define isVisAdr(vp,address) in the
@@ -75,7 +75,8 @@ mod FLOW-FEATURES-CP4 is
   op flowSeries : Nat List{Float} List{Float} -> FlowSeries [ctor] .
 
   --- Positional numeric output: no metric-name strings or repeated channel label.
-  --- Each flowSample retains its fid so rows can be associated with input flows.
+  --- Each flowSample carries its fid and the first observed packet's offset in ms
+  --- from the window start, followed by the 22 flow features.
   --- Samples form an unordered collection; the 22 positions WITHIN a row are fixed.
   --- flowFeatures order (time statistics are milliseconds, sizes are bytes):
   --- Position 1: bidirectional duration.
@@ -91,7 +92,7 @@ mod FLOW-FEATURES-CP4 is
     Float Float Float Float Float Float Float Float
     Float Float Float Float Float Float Float Float Float -> FlowValues [ctor] .
 
-  op flowSample : FlowId FlowValues -> FlowSample [ctor] .
+  op flowSample : FlowId Float FlowValues -> FlowSample [ctor] .
   subsort FlowSample < FlowSamples .
 
   op noFlowSamples : -> FlowSamples [ctor] .
@@ -125,12 +126,13 @@ mod FLOW-FEATURES-CP4 is
   vars ValueCount ForwardBytes BackwardBytes PacketSize : Nat .
   vars Values OtherValues RemainingValues : List{Float} .
   vars ForwardTimes BackwardTimes : List{Float} .
-  vars SortedForwardTimes SortedBackwardTimes : List{Float} .
+  vars SortedForwardTimes SortedBackwardTimes SortedTimes : List{Float} .
   vars RunningStats ForwardSizeStats BackwardSizeStats : NumericStats .
   vars ForwardPiatStats BackwardPiatStats BidirectionalPiatStats : NumericStats .
   var FlowKey : FlowId .
   var ChannelLabel : String .
   var SampleValues : FlowValues .
+  var StartOffsetMs : Float .
   var Sample : FlowSample .
   vars BidirectionalDurationMs Src2DstMeanPs Src2DstStddevPs : Float .
   vars Src2DstMinPs Src2DstMaxPs Dst2SrcMeanPs : Float .
@@ -279,7 +281,13 @@ mod FLOW-FEATURES-CP4 is
   eq flowDurationMs((Value Values)) =
     1000.0 * _-_(lastTime((Value Values)), Value) .
 
-  --- computeSample builds ONE flowSample(FlowKey, flowFeatures(...)) from
+  --- Read the earliest selected timestamp. Empty samples are discarded later.
+  op sampleStartOffsetMs : List{Float} Float -> Float .
+  eq sampleStartOffsetMs(nil, Tstart) = 0.0 .
+  eq sampleStartOffsetMs((Value Values), Tstart) =
+    1000.0 * _-_(Value, Tstart) .
+
+  --- computeSample builds one flowSample(FlowKey, StartOffsetMs, flowFeatures(...)) from
   --- already selected forward/backward series, in the documented 22-field order:
   ---   1 bidirectional duration;
   ---   4 directional packet/byte counts;
@@ -290,15 +298,17 @@ mod FLOW-FEATURES-CP4 is
   --- even when input lists are Ts-ordered. Merge the sorted directions before
   --- computing bidirectional gaps; do not average the two directional means.
   --- Sorting times does not alter packet-size statistics or flow orientation.
-  op computeSample : FlowId FlowSeries FlowSeries -> FlowSample .
+  op computeSample : FlowId FlowSeries FlowSeries Float -> FlowSample .
   ceq computeSample(
         FlowKey,
         flowSeries(ForwardBytes, Values, ForwardTimes),
-        flowSeries(BackwardBytes, OtherValues, BackwardTimes)) =
+        flowSeries(BackwardBytes, OtherValues, BackwardTimes),
+        Tstart) =
     flowSample(
       FlowKey,
+      sampleStartOffsetMs(SortedTimes, Tstart),
       flowFeatures(
-        flowDurationMs(mergeTimes(SortedForwardTimes, SortedBackwardTimes)),
+        flowDurationMs(SortedTimes),
         statsCount(ForwardSizeStats), statsCount(BackwardSizeStats),
         ForwardBytes, BackwardBytes,
         statsMean(ForwardSizeStats), statsStddev(ForwardSizeStats),
@@ -315,10 +325,11 @@ mod FLOW-FEATURES-CP4 is
     /\ BackwardSizeStats := computeStats(OtherValues)
     /\ SortedForwardTimes := sortTimes(ForwardTimes)
     /\ SortedBackwardTimes := sortTimes(BackwardTimes)
+    /\ SortedTimes := mergeTimes(SortedForwardTimes, SortedBackwardTimes)
     /\ ForwardPiatStats := computeStats(computePIAT(SortedForwardTimes))
     /\ BackwardPiatStats := computeStats(computePIAT(SortedBackwardTimes))
     /\ BidirectionalPiatStats := computeStats(
-         computePIAT(mergeTimes(SortedForwardTimes, SortedBackwardTimes))) .
+         computePIAT(SortedTimes)) .
 
   --- Define isVisAdr(vp,addr) in the scenario. ixpN selects Tx; custom IXP-like
   --- Vpts may define vptIsIXP(vp) = true. Mark visible endpoints with isVisAdr.
@@ -366,8 +377,8 @@ mod FLOW-FEATURES-CP4 is
   --- A flow belongs to the window only if at least one direction has a selected
   --- observation. Omit zero-packet samples rather than emitting 22 zero fields.
   --- Retain one-way flows: either src2dst_packets or dst2src_packets may be zero.
-  eq flowNonemptySample(flowSample(FlowKey, SampleValues)) =
-    flowKeepSample(flowSample(FlowKey, SampleValues), sampleTrafficCounts(SampleValues)) .
+  eq flowNonemptySample(flowSample(FlowKey, StartOffsetMs, SampleValues)) =
+    flowKeepSample(flowSample(FlowKey, StartOffsetMs, SampleValues), sampleTrafficCounts(SampleValues)) .
 
   --- collectSamples traverses grouped flows, selecting keys with isChannelFlow.
   --- It calls filterFlowPackets for each direction and computeSample per flow.
@@ -384,7 +395,8 @@ mod FLOW-FEATURES-CP4 is
        computeSample(
          fid(ServerAddress, ClientAddress, ConnectionId),
          filterFlowPackets(vp, ServerAddress, ClientAddress, ForwardPackets, Tstart, Tend),
-         filterFlowPackets(vp, ClientAddress, ServerAddress, BackwardPackets, Tstart, Tend)))
+         filterFlowPackets(vp, ClientAddress, ServerAddress, BackwardPackets, Tstart, Tend),
+         Tstart))
      else noFlowSamples fi)
     collectSamples(vp, ChannelLabel, RestFlows, Tstart, Tend) .
 
@@ -448,7 +460,7 @@ mod FLOW-FEATURES-CP4 is
   --- Sum all sample counts; an empty collection contributes trafficCounts(0, 0, 0).
   op sumSampleTrafficCounts : FlowSamples -> TrafficCounts .
   eq sumSampleTrafficCounts(noFlowSamples) = trafficCounts(0, 0, 0) .
-  eq sumSampleTrafficCounts(flowSample(FlowKey, SampleValues) Samples) =
+  eq sumSampleTrafficCounts(flowSample(FlowKey, StartOffsetMs, SampleValues) Samples) =
     addTrafficCounts(sampleTrafficCounts(SampleValues), sumSampleTrafficCounts(Samples)) .
   --- makeHCSFlowInfo assembles channelResult; it performs no packet filtering.
   --- Arguments: samples, traffic counts, new connection count, window seconds.
