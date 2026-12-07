@@ -29,17 +29,19 @@
 
 set show advisories off .
 
-sload ./tcp.maude
-sload ./tcp_socket.maude
-sload ./gen-tpl.maude
+**** sload ./gen-tpl.maude
 sload ../common/maude/sampler-x.maude
 sload ../common/maude/sampler-streams.maude
 sload ../common/maude/delay-drop-x.maude
 sload ../common/maude/_aux.maude
-sload ../common/maude/adversary-cp3.maude
+*** sload ../common/maude/adversary-cp3.maude
 sload ../../deps/dns_formalization/Maude/common/actor.maude
 sload ../../deps/dns_formalization/Maude/dns/common/prelim
 sload ../common/maude/dns-util.maude
+
+sload ./tcp.maude
+sload ./tcp_socket.maude
+sload ./writeToAdversaryFwdBwd
 
 view AttributeSet from TRIV to ACTOR-MODEL is
   sort Elt to AttributeSet .
@@ -56,11 +58,12 @@ mod NETWORK_NODE is
   pr SAMPLER-X .
   inc SAMPLER-STREAMS .
   pr DELAY-X .
-  pr GEN-TPL .
+  inc WRITE-TO-ADVERSARY .
+***  pr GEN-TPL .
   pr CP2_SORTS .
   pr ACTOR-MODEL .
   inc SORTS .
-  pr ADVERSARY-CP3-DATA .
+***  pr ADVERSARY-CP3-DATA .
   pr MAP{ConnxnHandle, AttributeSet} .
   pr DNS-UTIL .
   pr TCP_NODE .
@@ -378,14 +381,26 @@ mod NETWORK_NODE is
                   fi)
             else doDnsLookup(attrs, flowAttrs, connxnHandle, j)
           fi)
-      /\ {flowAttrsLast, advAttrsLast, null, 0}
-          := writeToAdversary(flowAttrsNext,
-                              advAttrs,
-                              msgs,
-                              getConnxnId(connxnHandle),
-                              not isReady:Bool,
-                              NOW)
-      --- Add the flow info (DNS does not take flow info atm).
+**** CLT          
+  /\ {flowAttrsLast, advAttrsLast, null, 0} :=
+        writeToAdversaryFwdBwd(flowAttrsNext,
+                          advAttrs,
+                          getSrcAddr(connxnHandle),
+                          msgs,
+                          getConnxnId(connxnHandle),
+                          not isReady:Bool,
+                          NOW)
+***(
+  /\ {flowAttrsLast, advAttrsLast, null, 0}
+      := writeToAdversary(flowAttrsNext,
+                          advAttrs,
+                          msgs,
+                          getConnxnId(connxnHandle),
+                          not isReady:Bool,
+                          NOW)
+
+)
+--- Add the flow info (DNS does not take flow info atm).
       /\ outMsgs := (if isReady:Bool
                       --- For TCP send.
                       then insertFlowInfo(connxnHandle, msgs)
@@ -489,12 +504,24 @@ mod NETWORK_NODE is
       /\ flowAttrs := getRevFlow(connxnAttrsTrans)
       /\ {flowAttrsNext, msgs, jLast} := tcpSend(flowAttrs, j, NOW)
       /\ {flowAttrsLast, advAttrsLast, null, 0}
-          := writeToAdversary(flowAttrsNext,
+***CLT
+     := writeToAdversaryFwdBwd(flowAttrsNext,
                               advAttrs,
+                              LOCAL_ADDR,
                               msgs,
                               CONNXN_ID,
                               false,
                               NOW)
+
+***(
+/\ {flowAttrsLast, advAttrsLast, null, 0}
+    := writeToAdversary(flowAttrsNext,
+                        advAttrs,
+                        msgs,
+                        CONNXN_ID,
+                        false,
+                        NOW)
+)
       /\ outMsgs := insertFlowInfo(CONNXN_HANDLE, msgs)
       /\ attrsLast := setConnxn(attrs, setRevFlow(connxnAttrsTrans, flowAttrsLast))
     [ print "Handling persist TCP resp send." flowAttrs]
@@ -513,17 +540,28 @@ mod NETWORK_NODE is
       /\ connxnAttrsTrans := resetFwdFlowBusy(connxnAttrs)
       --- Get the flow / TCP attributes.
       /\ flowAttrs := getFwdFlow(connxnAttrsTrans)
-      /\ {flowAttrsNext, msgs, jLast} := (if isFlowBusy(flowAttrs)
-                                            then {flowAttrs, null, j}
-                                            else tcpSend(flowAttrs, j, NOW)
-                                          fi)
-      /\ {flowAttrsLast, advAttrsLast, null, 0}
-          := writeToAdversary(flowAttrsNext,
-                              advAttrs,
-                              msgs,
-                              getConnxnId(CONNXN_HANDLE),
-                              false,
-                              NOW)
+      /\ {flowAttrsNext, msgs, jLast} :=
+           (if isFlowBusy(flowAttrs)
+            then {flowAttrs, null, j}
+            else tcpSend(flowAttrs, j, NOW)
+            fi)
+**** tcpSend returns a single scheduleMsg
+   /\ {flowAttrsLast, advAttrsLast, null, 0}
+     :=  writeToAdversaryFwdBwd(flowAttrsNext,
+                        advAttrs,
+                        getSrcAddr(CONNXN_HANDLE),
+                        msgs,
+                        getConnxnId(CONNXN_HANDLE),
+                        false,
+                        NOW)
+***(
+    := writeToAdversary(flowAttrsNext,
+                        advAttrs,
+                        msgs,
+                        getConnxnId(CONNXN_HANDLE),
+                        false,
+                        NOW)
+)
       /\ outMsgs := insertFlowInfo(CONNXN_HANDLE, msgs)
       /\ ACK_DELAY := max(0.0, getLastAck(flowAttrsLast) - NOW)
       /\ ackTimerMsgs := generateAckTimerMsg(outMsgs, getThisAddr(attrs), ACK_DELAY)
@@ -548,7 +586,7 @@ mod NETWORK_NODE is
     = {attrs, advAttrs, null, j}
     [owise]
   .
-
+***(
   op writeToAdversary : AttributeSet  AttributeSet  Config  Nat Bool  Float -> AttrsAttrsMsgsNat .
   eq writeToAdversary(flowAttrs, advAttrs, [T:Float, MSG, DROP:Nat] MSGS, ID:Nat, isNew:Bool, NOW)
     = writeToAdversary(flowAttrs, advAttrs, MSG, ID:Nat, isNew:Bool, NOW)
@@ -580,6 +618,8 @@ mod NETWORK_NODE is
                         fi)
       /\ flowAttrsLast := flowAttrs
   .
+  )
+***(  
   eq writeToAdversary((flowAttrs,
                        timesAtDst: timeListAtDst,
                        timesAtIxp: timeListAtIxp,
@@ -598,6 +638,7 @@ mod NETWORK_NODE is
     = {flowAttrs, advAttrs, null, 0}
     [owise]
   .
+  )
   --- net-dns-resp stores the updated connection and schedules the ACK timer.
   ---                     netAttrs      AdvAttrs      DNS RandInd NOW   -> {netAttrs, advAttrs, Msgs, RandInd}
   op handleDnsResponse :  AttributeSet  AttributeSet  Msg Nat     Float -> AttrsAttrsMsgsNat .
@@ -621,13 +662,23 @@ mod NETWORK_NODE is
             := tcpSend((flowAttrs, flowBusy: false, req: null), j, NOW)
       --- Get the times and sizes and dump
       /\ {flowAttrsLast, advAttrsLast, null, 0}
-          := writeToAdversary(flowAttrsNext,
+***CLT      
+          := writeToAdversaryFwdBwd(flowAttrsNext,
                               advAttrs,
+                              getSrcAddr(connxnHandle),
                               msgs,
                               getConnxnId(connxnHandle),
                               true,
                               NOW)
-      /\ outMsgs := insertFlowInfo(connxnHandle, msgs)
+***(
+  := writeToAdversary(flowAttrsNext,
+                      advAttrs,
+                      msgs,
+                      getConnxnId(connxnHandle),
+                      true,
+                      NOW)
+)
+     /\ outMsgs := insertFlowInfo(connxnHandle, msgs)
       --- Initialize the rev state too (a DNS response means we are starting)
       /\ connxnAttrsTrans := initRevState(connxnAttrs, NOW)
       /\ ACK_DELAY:Float := max(0.0, getLastAck(flowAttrsLast) - NOW)
