@@ -1,0 +1,447 @@
+--- MAUDE_HCS: maude_hcs
+---
+--- Software Markings (UNCLASS)
+--- Maude-HCS Software
+---
+--- Copyright (C) 2025 RTX BBN Technologies Inc. All Rights Reserved
+---
+--- The computer software and computer software documentation are licensed
+--- under the Apache License, Version 2.0 (the "License"); you may not use
+--- this file except in compliance with the License. A copy of the License
+--- is provided in the LICENSE file, but you may obtain a copy of the
+--- License at:  https://www.apache.org/licenses/LICENSE-2.0
+---
+--- The computer software and computer software documentation are based
+--- upon work supported by the Defense Advanced Research Projects Agency (DARPA)
+--- under Agreement No. HR00l 12590083.
+---
+--- This document does not contain technology or technical data controlled under
+--- either the U.S. International Traffic in Arms Regulations or the U.S. Export
+--- Administration Regulations.
+---
+--- DISTRIBUTION STATEMENT A: Approved for public release; distribution is
+--- unlimited.
+---
+--- Notice: Markings. Any reproduction of this computer software, computer
+--- software documentation, or portions thereof must also reproduce the markings
+--- contained herein. Refer to the provided NOTICE file.
+---
+--- MAUDE_HCS: end
+
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Check min_id Mastodon fetches and preserve legacy callers.
+--- The user prompt and follow-up constraints are recorded in
+--- raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
+--- Run: maude test_mastodon_post_cursor.maude
+--- Every reduction below must return true.
+--- min_id selects the nearest matching posts above an exclusive lower bound.
+--- New or fully reconstructed content managers start from min_id zero.
+
+sload ./mastodon.maude
+sload ../../../raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude
+
+mod MASTODON-POST-CURSOR-TEST is
+  inc MASTODON .
+  inc CONTENT-MANAGER-BIDIR .
+
+  ops cursorCm cursorMc cursorUm cursorEd cursorServer cursorRequester
+                                 : -> Address
+  .
+  ops manyPostIds newestTwenty firstTwenty secondTwenty lastFifteen
+                                 : -> MasIdList
+  .
+  op  cursorTag                  : -> Tag .
+  op  cursorServerAttrs          : -> AttributeSet .
+  op  cursorClientAttrs          : -> AttributeSet .
+  ops firstCmAttrs secondCmAttrs : -> AttributeSet .
+  op  cursorPosts                : -> ResponseTootList .
+  op  cursorDownload             : -> Map{String,JV} .
+  op  cursorImage                : -> MediaFile .
+  op  cachedCmAttrs              : -> AttributeSet .
+  ops mediaFreeReply cachedMediaReply : -> AttributeSetMsgs .
+
+  --- Return the media response from a completed client request.
+  ---                     completed request
+  op getReplyContent     : AttributeSetMsgs  -> Content .
+  eq getReplyContent({AS:AttributeSet,
+                       (to cursorCm from cursorMc : C:Content)}) = C:Content
+  .
+
+  --- Return actor attributes for fetch, bootstrap and reset checks.
+  ---                            content manager
+  op getActorAttributes        : Actor -> AttributeSet .
+  eq getActorAttributes(< A:Address : TYPE:ActorType | AS:AttributeSet >)
+    = AS:AttributeSet
+  .
+
+  --- Real inserts create descending post IDs despite intervening media IDs.
+  ops orderedInitial orderedFirst orderedMediaFirst orderedSecond
+      orderedMediaSecond orderedThird fetchClientAttrs orderedClientAttrs
+                                 : -> AttributeSet
+  .
+  ops orderedTootFirst orderedTootSecond orderedTootThird : -> Toot .
+  op orderedPage                 : -> ResponseTootList .
+  ops orderedImageA orderedImageB orderedImageC orderedImageD : -> MediaFile .
+  op orderedClientReply          : -> AttributeSetMsgs .
+
+  eq orderedInitial =
+    thisAddr: cursorServer,
+    currentMapId: 0,
+    tootMap: emptyIdTootMap,
+    tagMap: emptyTagPostIdsMap,
+    mediaMap: emptyIdMediaMap
+  .
+  eq orderedTootFirst =
+    makeToot("#order", (url("a") ; url("b")), emptyMasIdList)
+  .
+  eq orderedTootSecond =
+    makeToot("#order", (url("c") ; url("d")), emptyMasIdList)
+  .
+  eq orderedTootThird =
+    makeToot("#order", (url("e") ; url("f")), emptyMasIdList)
+  .
+  eq orderedFirst = insertToot(orderedInitial, orderedTootFirst) .
+  eq orderedMediaFirst =
+    insertMedia(orderedFirst, makeMediaFile("mediaA", 1), url("mA"))
+  .
+  eq orderedSecond = insertToot(orderedMediaFirst, orderedTootSecond) .
+  eq orderedMediaSecond =
+    insertMedia(orderedSecond, makeMediaFile("mediaB", 1), url("mB"))
+  .
+  eq orderedThird = insertToot(orderedMediaSecond, orderedTootThird) .
+  eq orderedPage =
+    getTootsAtPostIds(orderedThird,
+      getNextPosts(getPostsAtHashtag(orderedThird, makeTag("order")), 2, 0))
+  .
+  eq orderedImageA = makeMediaFile("a", 100, image(1, 100, 10)) .
+  eq orderedImageB = makeMediaFile("b", 100, image(2, 100, 10)) .
+  eq orderedImageC = makeMediaFile("c", 100, image(3, 100, 10)) .
+  eq orderedImageD = makeMediaFile("d", 100, image(4, 100, 10)) .
+  eq orderedClientAttrs =
+    thisAddr: cursorMc,
+    masServerAddr: cursorServer,
+    requesterAddr: cursorCm,
+    gettingTag: makeTag("order"),
+    gettingPosts: 0,
+    opStack: (GET-STATUS-OP : GET-MEDIA-HASHTAG-OP),
+    gettingMediaUrls: emptyUrlList,
+    gettingMedias: emptyMediaFileList,
+    gettingMediaUrl: nilUrl,
+    mediaCache: (((url("a"), makeTag("order")) ~> orderedImageA)
+                  ((url("b"), makeTag("order")) ~> orderedImageB)
+                  ((url("c"), makeTag("order")) ~> orderedImageC)
+                  ((url("d"), makeTag("order")) ~> orderedImageD))
+  .
+  eq orderedClientReply =
+    handleReply(makeHttpResponse("OK", orderedPage), orderedClientAttrs)
+  .
+  eq fetchClientAttrs =
+    getActorAttributes(makeMastodonClient(cursorMc, cursorServer, cursorCm))
+  .
+
+  eq cursorTag = makeTag("cursor") .
+  eq manyPostIds =
+    55 : 54 : 53 : 52 : 51 : 50 : 49 : 48 : 47 : 46 : 45 : 44 : 43 : 42 : 41 :
+    40 : 39 : 38 : 37 : 36 : 35 : 34 : 33 : 32 : 31 : 30 : 29 : 28 : 27 : 26 :
+    25 : 24 : 23 : 22 : 21 : 20 : 19 : 18 : 17 : 16 : 15 : 14 : 13 : 12 : 11 :
+    10 : 9 : 8 : 7 : 6 : 5 : 4 : 3 : 2 : 1
+  .
+  eq newestTwenty =
+    55 : 54 : 53 : 52 : 51 : 50 : 49 : 48 : 47 : 46 : 45 : 44 : 43 : 42 : 41 :
+    40 : 39 : 38 : 37 : 36
+  .
+  eq firstTwenty =
+    20 : 19 : 18 : 17 : 16 : 15 : 14 : 13 : 12 : 11 : 10 : 9 : 8 : 7 : 6 : 5 :
+    4 : 3 : 2 : 1
+  .
+  eq secondTwenty =
+    40 : 39 : 38 : 37 : 36 : 35 : 34 : 33 : 32 : 31 : 30 : 29 : 28 : 27 : 26 :
+    25 : 24 : 23 : 22 : 21
+  .
+  eq lastFifteen =
+    55 : 54 : 53 : 52 : 51 : 50 : 49 : 48 : 47 : 46 : 45 : 44 : 43 : 42 : 41
+  .
+  eq cursorServerAttrs =
+    thisAddr: cursorServer,
+    tagMap: ((cursorTag ~> (98 : 70 : 49)) :
+             (makeTag("other") ~> (120 : 115))),
+    tootMap: ((49 ~> makeToot("#cursor", emptyUrlList, emptyMasIdList)) :
+              (120 ~> makeToot("#other", emptyUrlList, emptyMasIdList)) :
+              (70 ~> makeToot("#cursor", emptyUrlList, emptyMasIdList)) :
+              (115 ~> makeToot("#other", emptyUrlList, emptyMasIdList)) :
+              (98 ~> makeToot("#cursor", emptyUrlList, emptyMasIdList)))
+  .
+  eq cursorPosts =
+    makeResponseToot(98, "#cursor", emptyUrlList, emptyMasIdList) :
+    makeResponseToot(70, "#cursor", emptyUrlList, emptyMasIdList)
+  .
+  eq cursorClientAttrs =
+    thisAddr: cursorMc,
+    requesterAddr: cursorCm,
+    gettingTag: cursorTag,
+    gettingPosts: 49
+  .
+  eq cursorDownload = "type" |-> js("download") .
+  eq firstCmAttrs =
+    lastPostId: 49,
+    processedImages: nilBS,
+    w4c: (to cursorMc from cursorCm : fetchQ(hashTag("cursor"))),
+    replyTo: (to cursorCm from cursorUm : actionQ(cursorDownload))
+  .
+  eq secondCmAttrs = lastPostId: 12 .
+  eq cursorImage = makeMediaFile("cursor.jpg", 2000, image(7, 2000, 500)) .
+  eq cachedCmAttrs =
+    lastPostId: 49,
+    processedImages: image(7, 2000, 500),
+    w4c: (to cursorMc from cursorCm : fetchQ(hashTag("cursor"))),
+    replyTo: (to cursorCm from cursorUm : actionQ(cursorDownload))
+  .
+  eq mediaFreeReply =
+    handleReply(makeHttpResponse("OK", cursorPosts),
+                  (cursorClientAttrs,
+                    opStack: (GET-STATUS-OP : GET-MEDIA-HASHTAG-OP),
+                    gettingMediaUrls: emptyUrlList))
+  .
+  eq cachedMediaReply =
+    handleReply(makeHttpResponse("OK",
+                                  makeResponseToot(98, "#cursor",
+                                    url("cursor.jpg"), 1)),
+                  (cursorClientAttrs,
+                    opStack: (GET-STATUS-OP : GET-MEDIA-HASHTAG-OP),
+                    gettingMediaUrls: emptyUrlList,
+                    gettingMedias: emptyMediaFileList,
+                    gettingMediaUrl: nilUrl,
+                    mediaCache: ((url("cursor.jpg"), cursorTag) ~>
+                                  cursorImage)))
+  .
+endm
+
+set print attribute off .
+
+--- Bootstrap and successive fetch opportunities drain the earliest backlog.
+red getNextPosts(manyPostIds, 20, 0) == firstTwenty .
+red getNextPosts(manyPostIds, 20, 20) == secondTwenty .
+red getNextPosts(manyPostIds, 20, 40) == lastFifteen .
+red getNextPosts(manyPostIds, 20, 55) == emptyMasIdList .
+
+--- Newly arriving high IDs do not displace the next waiting page.
+red getNextPosts((60 : 59 : 58 : 57 : 56 : manyPostIds), 20, 20)
+  == secondTwenty
+.
+
+--- No lower bound preserves the original latest-page API.
+red getNextPosts(manyPostIds, 20, nilMasId) == newestTwenty .
+
+--- IDs may have gaps; choose the nearest eligible ID and exclude the bound.
+red getNextPosts((98 : 70 : 49 : 12), 1, 49) == 70 .
+red getNextPosts((98 : 70 : 49 : 12), 2, 49) == (98 : 70) .
+red getNextPosts((98 : 70 : 49 : 12), 2, 70) == 98 .
+red getNextPosts(emptyMasIdList, 20, 0) == emptyMasIdList .
+red getNextPosts(manyPostIds, 0, 0) == emptyMasIdList .
+
+--- Resolve the ordered tag index through an unordered post map.
+red handleStatusSearchRequest(cursorRequester, cursorTag, 2, 50,
+                               cursorServerAttrs) ==
+  {cursorServerAttrs,
+   (to cursorRequester from cursorServer :
+     makeHttpResponse("OK", cursorPosts))}
+.
+red handleStatusSearchRequest(cursorRequester, makeTag("missing"), 20, 50,
+                               cursorServerAttrs) ==
+  {cursorServerAttrs,
+   (to cursorRequester from cursorServer :
+     makeHttpResponse("OK", emptyResponseTootList))}
+.
+
+--- Preserve the existing latest-page API when no post ID is supplied.
+red handleStatusSearchRequest(cursorRequester, cursorTag, 2,
+                               cursorServerAttrs) ==
+  {cursorServerAttrs,
+   (to cursorRequester from cursorServer :
+     makeHttpResponse("OK", cursorPosts))}
+.
+red translateFetchQ(fetchQ(hashTag("cursor")), 49) ==
+  GetMediaHashtag(cursorTag, 20, 49)
+.
+
+--- Empty pages retain the remembered ID; an empty first page retains zero.
+red getGettingPosts(setFetchedPostId(cursorClientAttrs,
+                                     emptyResponseTootList)) == 49
+.
+red getGettingPosts(setFetchedPostId((gettingPosts: 0),
+                                     emptyResponseTootList)) == 0
+.
+red getGettingPosts(setFetchedPostId(cursorClientAttrs, cursorPosts)) == 98 .
+
+--- A media-free status still advances the remembered post ID.
+red createMediaResponse(setFetchedPostId(cursorClientAttrs, cursorPosts),
+                       emptyMediaFileList) ==
+  ResponseMediaList(cursorTag, emptyMediaFileList, 98)
+.
+red translate2FetchR(ResponseMediaList(cursorTag, emptyMediaFileList, 98)) ==
+  fetchR(nilBS, hashTag("cursor"), 98)
+.
+
+--- Legacy callers still receive the original response without post ID metadata.
+red createMediaResponse((gettingTag: cursorTag,
+                       gettingPosts: emptyMasIdList),
+                       emptyMediaFileList) ==
+  ResponseMediaList(cursorTag, emptyMediaFileList)
+.
+
+--- Remember the ID at completed fetchR, even if the page contains no images.
+red srcvFetchR(firstCmAttrs,
+                (to cursorCm from cursorMc :
+                  fetchR(nilBS, hashTag("cursor"), 98))) ==
+  {lastPostId: 98,
+   processedImages: nilBS,
+   w4c: null,
+   replyTo: null,
+   (to cursorUm from cursorCm : actionR("ok"))}
+.
+red srcvFetchR(firstCmAttrs,
+                (to cursorCm from cursorMc :
+                  fetchR(nilBS, hashTag("cursor"), 49))) ==
+  {lastPostId: 49,
+   processedImages: nilBS,
+   w4c: null,
+   replyTo: null,
+   (to cursorUm from cursorCm : actionR("ok"))}
+.
+
+--- Updating one content manager leaves the other fetch position independent.
+red getLastPostId(setLastPostId(firstCmAttrs, 98)) == 98 .
+red getLastPostId(secondCmAttrs) == 12 .
+
+--- A zero-sized page neither returns posts nor changes server state.
+red handleStatusSearchRequest(cursorRequester, cursorTag, 0, 50,
+                               cursorServerAttrs) ==
+  {cursorServerAttrs,
+   (to cursorRequester from cursorServer :
+     makeHttpResponse("OK", emptyResponseTootList))}
+.
+
+--- Exercise real status-reply handling, not only the response constructor.
+red getMessage(mediaFreeReply) ==
+  (to cursorCm from cursorMc :
+    ResponseMediaList(cursorTag, emptyMediaFileList, 98))
+.
+red getGettingPosts(getAttributes(mediaFreeReply)) == emptyMasIdList .
+red createMediaResponse(getAttributes(mediaFreeReply), emptyMediaFileList) ==
+  ResponseMediaList(cursorTag, emptyMediaFileList)
+.
+
+--- Cached media still reaches Raceboat; completing it clears client metadata.
+red getMessage(cachedMediaReply) ==
+  (to cursorCm from cursorMc : ResponseMediaList(cursorTag, cursorImage, 98))
+.
+red getGettingPosts(getAttributes(cachedMediaReply)) == emptyMasIdList .
+red srcvFetchR(cachedCmAttrs,
+                (to cursorCm from cursorMc :
+                  translate2FetchR(getReplyContent(cachedMediaReply)))) ==
+  {lastPostId: 98,
+   processedImages: image(7, 2000, 500),
+   w4c: null,
+   replyTo: null,
+   (to cursorUm from cursorCm : actionR("ok"))}
+.
+
+--- An unsolicited reply for another hashtag must not advance the remembered ID.
+red srcvFetchR(firstCmAttrs,
+                (to cursorCm from cursorMc :
+                  fetchR(nilBS, hashTag("other"), 120))) ==
+  {firstCmAttrs, null}
+.
+
+--- New content managers start before the earliest matching post.
+red getLastPostId(getActorAttributes(
+      mkRaceboatClient(cursorCm, cursorEd, cursorMc, cursorRequester,
+                         "send", "recv"))) == 0
+.
+red getLastPostId(getActorAttributes(
+      mkRaceboatServer(cursorCm, cursorEd, cursorMc, cursorRequester,
+                         "send", "recv", true))) == 0
+.
+red getLastPostId(getActorAttributes(
+      mkRaceboatServer(cursorCm, cursorEd, cursorMc, cursorRequester,
+                         "send", "recv", false))) == 0
+.
+
+--- The first real download action sends an explicit min_id zero.
+red getMessage(srcvActionQ(getActorAttributes(
+      mkRaceboatClient(cursorCm, cursorEd, cursorMc, cursorRequester,
+                         "send", "recv")), "download",
+      (to cursorCm from cursorUm : actionQ(cursorDownload)))) ==
+  (to cursorMc from cursorCm : GetMediaHashtag(makeTag("recv"), 20, 0))
+.
+red get(cursorTag, 20, 0, cursorServer, cursorMc) ==
+  (to cursorServer from cursorMc :
+    makeHttpRequest(getRequest, cursorTag, 20, 0))
+.
+red get(cursorTag, 20, nilMasId, cursorServer, cursorMc) ==
+  (to cursorServer from cursorMc :
+    makeHttpRequest(getRequest, cursorTag, 20))
+.
+
+--- Resetting the remembered position includes the earliest page again.
+red getNextPosts(manyPostIds, 20,
+                  getLastPostId(setLastPostId(firstCmAttrs, 0))) == firstTwenty
+.
+
+--- The post index, response list and attachment URLs preserve their order.
+red getPostsAtHashtag(orderedThird, makeTag("order")) == (5 : 3 : 1) .
+red getNextPosts(getPostsAtHashtag(orderedThird, makeTag("order")), 2, 0)
+  == (3 : 1)
+.
+red orderedPage ==
+  (makeResponseToot(3, orderedTootSecond) :
+    makeResponseToot(1, orderedTootFirst))
+.
+red getPostId(orderedPage) == 3 .
+red getUrlList(orderedPage)
+  == (url("c") ; url("d") ; url("a") ; url("b"))
+.
+
+--- Several cached attachments retain both post and per-post attachment order.
+red getMessage(orderedClientReply) ==
+  (to cursorCm from cursorMc :
+    ResponseMediaList(makeTag("order"),
+      (orderedImageC :: orderedImageD :: orderedImageA :: orderedImageB), 3))
+.
+red translate2FetchR(getReplyContent(orderedClientReply)) ==
+  fetchR((image(3, 100, 10) :: image(4, 100, 10) ::
+            image(1, 100, 10) :: image(2, 100, 10)), hashTag("order"), 3)
+.
+
+--- The head getter is not a maximum operation for arbitrary response lists.
+red getPostId(makeResponseToot(1) : makeResponseToot(3)) == 1 .
+
+--- Recording the fetched ID and popping the operation update separate fields.
+red popOp(setFetchedPostId(orderedClientAttrs, orderedPage)) ==
+  setFetchedPostId(popOp(orderedClientAttrs), orderedPage)
+.
+
+--- Short fetch interfaces normalize to the common absent-minimum-ID form.
+red GetMediaHashtag(cursorTag)
+  == GetMediaHashtag(cursorTag, MASTODON-FETCH-POST-LIMIT, nilMasId)
+.
+red GetMediaHashtag(cursorTag, 2) == GetMediaHashtag(cursorTag, 2, nilMasId) .
+red get(cursorTag, cursorServer, cursorMc)
+  == get(cursorTag, listInf, nilMasId, cursorServer, cursorMc)
+.
+red get(cursorTag, 2, cursorServer, cursorMc)
+  == get(cursorTag, 2, nilMasId, cursorServer, cursorMc)
+.
+red downloadMediaAtHashtag(fetchClientAttrs, cursorTag)
+  == downloadMediaAtHashtag(fetchClientAttrs, cursorTag, listInf, nilMasId)
+.
+red downloadMediaAtHashtag(fetchClientAttrs, cursorTag, 2)
+  == downloadMediaAtHashtag(fetchClientAttrs, cursorTag, 2, nilMasId)
+.
+
+quit
