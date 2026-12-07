@@ -7,7 +7,7 @@
 --- Time input is seconds; start offsets, duration, and PIAT are milliseconds.
 --- Standard deviation is population standard deviation; empty statistics are zero.
 ---
---- vp must have sort Vpt from FLOW-MAP. Define isVisAdr(vp,address) in the
+--- vp must have sort NetId from FLOW-MAP. Define isVisAdr(vp,address) in the
 --- scenario. Standard names: cl[i], srvN, masN, minN, dnsN, ixpN.
 --- ixpN selects IXP observation at Tx automatically; other vantage points use
 --- Ts for a visible source, Tr for a visible destination, and exclude hidden flows.
@@ -41,21 +41,18 @@
 --- explicit visibility rules too. Choosing ixpN alone does not make flows visible.
 --- Dependencies are loaded below; the structured-addresses path is project-relative.
 ---
-sload flowMap.maude
+sload ../common/maude/flowMap.maude
+sload ../common/maude/visibility-cp4.maude
 --- Load network identifiers before importing STRUCTURED-ADDRESSES below.
 sload ../common/maude/structured-addresses.maude
 
 mod FLOW-FEATURES-CP4 is
   inc FLOW-MAP .
+  inc VISIBILITY .
   inc STRUCTURED-ADDRESSES .
   inc FLOAT .
   inc LIST{Float} .
   inc STRING .
-
-  --- Reuse the project's network identifiers; never redeclare their constructors.
-  --- cl[i], srvN, masN, minN, dnsN and ixpN already have sort NetId.
-  --- Address visibility remains scenario-specific through isVisAdr.
-  subsort NetId < Vpt .
 
   --- Internal working data:
   ---   List{Float}: standard lists used for sizes and observation times.
@@ -144,7 +141,7 @@ mod FLOW-FEATURES-CP4 is
   vars FlowCount2 PacketCount2 ByteCount2 : Nat .
   var Samples : FlowSamples .
   vars Tstart Tend : Float .
-  var vp : Vpt .
+  var vp : NetId .
   vars ServerAddress ClientAddress : Address .
   vars ConnectionId PacketBytes FlowCount PacketCount ByteCount : Nat .
   vars Dst2SrcPackets Dst2SrcBytes : Nat .
@@ -336,7 +333,7 @@ mod FLOW-FEATURES-CP4 is
   --- Other Vpts default to ordinary endpoint observation.
   --- A visible source uses Ts; otherwise a visible destination uses Tr.
   --- An IXP Vpt with a visible endpoint uses Tx. Hidden flows are excluded.
-  op vptIsIXP : Vpt -> Bool .
+  op vptIsIXP : NetId -> Bool .
   eq vptIsIXP(ixpN) = true .
   eq vptIsIXP(vp) = false [owise] .
   --- Address arguments are (destination, source) for THIS direction.
@@ -344,7 +341,7 @@ mod FLOW-FEATURES-CP4 is
   --- If both endpoints are visible at an ordinary vp, source/Ts has priority.
   --- infty below is an exclusion marker for hidden traffic; it is not an input
   --- TPkt timestamp (the supplied primitive TPkt requires finite Float times).
-  op flowObservationTime : Vpt Address Address TPkt -> FloatInf .
+  op flowObservationTime : NetId Address Address TPkt -> FloatInf .
   eq flowObservationTime(vp, ServerAddress, ClientAddress,
        tp(Ts, Tx, Tr, IsNewConnection, PacketBytes)) =
     if isVisAdr(vp, ClientAddress) or isVisAdr(vp, ServerAddress)
@@ -365,7 +362,7 @@ mod FLOW-FEATURES-CP4 is
   --- Value has sort Float, so a hidden observation yielding infty fails the match.
   --- The owise equation skips hidden/out-of-window packets. It keeps scanning:
   --- later Tx/Tr values need not follow the order of earlier observation times.
-  op filterFlowPackets : Vpt Address Address TPktList Float Float -> FlowSeries .
+  op filterFlowPackets : NetId Address Address TPktList Float Float -> FlowSeries .
   eq filterFlowPackets(vp, ServerAddress, ClientAddress, nilTPkt, Tstart, Tend) = flowSeries(0, nil, nil) .
   ceq filterFlowPackets(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, IsNewConnection, PacketBytes) :; RemainingPackets, Tstart, Tend) =
     addPacket(PacketBytes, Value, filterFlowPackets(vp, ServerAddress, ClientAddress, RemainingPackets, Tstart, Tend))
@@ -385,7 +382,7 @@ mod FLOW-FEATURES-CP4 is
   --- RestFlows is the unprocessed remainder; it is not a filtered map.
   --- The backward collection swaps endpoint arguments for timestamp selection;
   --- it does not change the fid or relabel backward observations as forward.
-  op collectSamples : Vpt String FlowMap Float Float -> FlowSamples .
+  op collectSamples : NetId String FlowMap Float Float -> FlowSamples .
   eq collectSamples(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = noFlowSamples .
   eq collectSamples(vp, ChannelLabel,
        (fid(ServerAddress, ClientAddress, ConnectionId) ~> [ForwardPackets, BackwardPackets]) RestFlows,
@@ -406,7 +403,7 @@ mod FLOW-FEATURES-CP4 is
   --- Do not reuse the packet-feature filter: it may select by Tx or Tr.
   --- For example, Ts = 9.9 and Tx = 10.1 counts as a new connection in [0, 10),
   --- while the packet is excluded from IXP packet features for that window.
-  op newConnectionIndicator : Vpt Address Address TPktList Float Float -> Nat .
+  op newConnectionIndicator : NetId Address Address TPktList Float Float -> Nat .
   eq newConnectionIndicator(vp, ServerAddress, ClientAddress, nilTPkt, Tstart, Tend) = 0 .
   ceq newConnectionIndicator(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, true, PacketBytes) :; RemainingPackets, Tstart, Tend) =
     if (Ts >= Tstart) and (Ts < Tend) then 1 else 0 fi
@@ -416,7 +413,7 @@ mod FLOW-FEATURES-CP4 is
 
   --- Sum the 0/1 indicators for all channel-matching keys in the input map.
   --- Scan forward lists directly, independently of the samples retained above.
-  op newConnectionCount : Vpt String FlowMap Float Float -> Nat .
+  op newConnectionCount : NetId String FlowMap Float Float -> Nat .
   eq newConnectionCount(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = 0 .
   eq newConnectionCount(vp, ChannelLabel,
        (fid(ServerAddress, ClientAddress, ConnectionId) ~> [ForwardPackets, BackwardPackets]) RestFlows,
@@ -482,7 +479,7 @@ mod FLOW-FEATURES-CP4 is
   --- pass those results to makeHCSFlowInfo. Flows is the complete input map.
   --- Initiation counting inspects unfiltered forward lists because it uses Ts;
   --- sample packet selection may use Tx or Tr instead.
-  op collectHCSFlowInfo : Vpt String FlowMap Float Float -> ChannelWindowResult .
+  op collectHCSFlowInfo : NetId String FlowMap Float Float -> ChannelWindowResult .
   ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
     invalidChannelWindow(Tstart, Tend) if Tend <= Tstart .
   ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
@@ -501,7 +498,7 @@ mod FLOW-FEATURES-CP4 is
   ---   red getHCSFlowInfo(cl[1], "hcs_sky", myFlowMap, 0.0, 10.0) .
   --- A label with no matching entries returns empty samples and zero totals,
   --- according to the scenario's isChannelFlow rules (including its fallback).
-  op getHCSFlowInfo : Vpt String FlowMap Float Float -> ChannelWindowResult .
+  op getHCSFlowInfo : NetId String FlowMap Float Float -> ChannelWindowResult .
   eq getHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
     collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) .
 
