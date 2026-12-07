@@ -1,0 +1,158 @@
+set show advisories off .
+
+***(
+A flow map has elements of the form
+
+    (cli,srv,cxId,recId) |-> (fwd,bwd)
+
+
+cli is the address of the client actor
+srv is the address of the server actor
+cxId is the connection counter
+recId is the record within the connection 
+     (modeling NFStream segmenting flows into records)
+fwd is the list of packets in the cli->srv direction
+       (ts,tx,tr,new?,size) 
+new? is true if this is the first packet of a cnx 
+bwd is the list of packets in the srv-cli direction
+       (ts,tx,tr,new?,size)  
+new? is false, since the client opens connections
+)
+
+sload ../../../deps/dns_formalization/Maude/common/actor .
+sload structured-addresses
+
+fmod FLOW-MAP is
+  inc CONVERSION .
+  inc ACTOR-MODEL .
+  
+vars  tsnd tixp : Float .
+vars  trcv  : FloatInf .
+vars  sz  cnxId recId : Nat .
+vars  new? : Bool .
+vars  tpkt tp0 tp1 : TPkt .
+vars  tpl tpl0 tpl1 : TPktList .
+
+vars cAddr sAddr : Address .
+vars str : String .
+vars flowId : FlowId .
+
+sort FloatInf .
+subsort Float < FloatInf .
+op infty : -> FloatInf [ctor] .
+
+  
+sorts TPkt TPktList .
+subsort TPkt  < TPktList .
+
+op tp : Float Float FloatInf Bool Nat -> TPkt .
+
+op getSendTime : TPkt -> Float .
+eq getSendTime(tp(tsnd,tixp,trcv,new?,sz)) = tsnd .
+op getRecvTime : TPkt -> FloatInf .
+eq getRecvTime(tp(tsnd,tixp,trcv,new?,sz)) = trcv .
+op getIXPTime : TPkt -> Float .
+eq getIXPTime(tp(tsnd,tixp,trcv,new?,sz)) = tixp .
+
+op getNew : TPkt -> Bool .
+eq getNew(tp(tsnd,tixp,trcv,new?,sz)) = new? .
+op getPSize : TPkt -> Nat .
+eq getPSize(tp(tsnd,tixp,trcv,new?,sz)) = sz .
+
+
+op nilTPkt : -> TPktList [ctor] .
+op _:;_ : TPktList TPktList -> TPktList 
+           [ctor assoc id: nilTPkt] .
+
+
+
+op len : TPktList -> Nat .
+eq len(nilTPkt) = 0 .
+eq len(tpkt :; tpl) = s len(tpl) .
+
+sort TPLPair .
+op `[_`,_`] : TPktList TPktList -> TPLPair [ctor] .
+ops getFwd getBwd : TPLPair -> TPktList .
+eq getFwd([tpl0,tpl1]) = tpl0 .
+eq getBwd([tpl0,tpl1]) = tpl1 .
+
+sort FlowId .
+op fid : Address Address Nat -> FlowId [ctor] .
+op fid : Address Address Nat Nat -> FlowId [ctor] .
+
+op getFlowClient : FlowId -> Address .
+op getFlowServer : FlowId -> Address .
+op getFlowCnxId : FlowId -> Nat .
+op getFloRecId : FlowId -> Nat .
+
+eq getFlowClient(fid(cAddr,sAddr,cnxId)) 
+     = cAddr .
+eq getFlowClient(fid(cAddr,sAddr,cnxId,recId))
+     = cAddr .
+
+eq getFlowServer(fid(cAddr,sAddr,cnxId)) 
+     = sAddr .
+eq getFlowServer(fid(cAddr,sAddr,cnxId,recId))
+     = sAddr .
+
+eq getFlowCnxId(fid(cAddr,sAddr,cnxId)) 
+     = cnxId .
+eq getFlowCnxId(fid(cAddr,sAddr,cnxId,recId))
+     = cnxId .
+
+eq getFloRecId(fid(cAddr,sAddr,cnxId)) 
+     = 0 .
+eq getFloRecId(fid(cAddr,sAddr,cnxId,recId))
+     = recId .
+
+
+sorts FlowItem FlowMap .
+subsort FlowItem < FlowMap .
+
+op _~>_ : FlowId TPLPair -> FlowItem [ctor] .
+op mtFlowMap : -> FlowMap [ctor] .
+op __ : FlowMap FlowMap -> FlowMap 
+          [ctor assoc comm id: mtFlowMap] .
+
+
+***(
+Merge newly generated TPktList into the existing list.
+Assume both are sorted by ascending sendTime.
+Result should be sorted by ascending sendTime.
+In mergeTPktListX(tpl0, tpl1, tpl2)
+  tpl0, tpl1, tpl2 are sendTime sorted
+  first(tpl2) is > max(last(tpl0),last tpl1)
+)
+
+op mergeTPktList : TPktList TPktList 
+                   -> TPktList .
+op mergeTPktListX : TPktList TPktList TPktList
+                    -> TPktList .
+
+eq mergeTPktList(tpl0,tpl1) =
+  mergeTPktListX(tpl0, tpl1, nilTPkt) .
+
+eq mergeTPktListX(tpl0,nilTPkt,tpl) 
+       = tpl0 :; tpl .
+eq mergeTPktListX(nilTPkt,tpl1,tpl) 
+      = tpl1 :; tpl .
+eq mergeTPktListX(tpl0 :; tp0, 
+                      tpl1 :; tp1,tpl) =
+  (if getSendTime(tp0) <= getSendTime(tp1)
+    --- Take the new record first from the 
+    --- right on ties: old ties stay first.
+   then mergeTPktListX(tpl0 :; tp0, 
+                           tpl1, 
+                           tp1 :; tpl)
+   else mergeTPktListX(tpl0,
+                           tpl1 :; tp1, 
+                           tp0 :; tpl)
+   fi) .
+
+
+op tcp:_ : FlowMap -> Attribute [ctor] .
+
+
+
+endfm
+
