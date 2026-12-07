@@ -28,6 +28,14 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 *** Load DNS aux for the types, even though this is not a DNS related actor.
 sload ../../../../deps/dns_formalization/Maude/common/actor
 sload ../../../common/maude/_aux
@@ -99,9 +107,20 @@ mod MASTODON_NODE is
   --- Create an HTTP Request to download a file by Mastodon Id.
   op makeHttpRequest : GetRequest MasId -> HttpRequest .
   --- Create an HTTP Request for a Hashtag search (GET).
-  op makeHttpRequest : GetRequest Tag -> HttpRequest .
+  ---                            method     hashtag
+  op makeHttpRequest           : GetRequest Tag -> HttpRequest .
+  eq makeHttpRequest(getRequest, TAG)
+    = makeHttpRequest(getRequest, TAG, listInf, nilMasId)
+  .
   --- Create an HTTP Request for a Hashtag search with limit (GET).
-  op makeHttpRequest : GetRequest Tag Nat -> HttpRequest .
+  ---                            method     hashtag limit
+  op makeHttpRequest           : GetRequest Tag     Nat -> HttpRequest .
+  eq makeHttpRequest(getRequest, TAG, LIMIT)
+    = makeHttpRequest(getRequest, TAG, LIMIT, nilMasId)
+  .
+  --- Create a bounded hashtag search using the exclusive min_id lower bound.
+  ---                            method     hashtag limit min_id
+  op makeHttpRequest           : GetRequest Tag     Nat   MasId -> HttpRequest .
   --- Create an HTTP Request for all posts in a timeline (GET).
   --- This is a simulated timeline, not real toots stored in the Toot map.
   op makeHttpRequest : GetRequest -> HttpRequest .
@@ -130,8 +149,9 @@ mod MASTODON_NODE is
   --- 448 bytes is a fixed proxy for the size of HTTP GET headers (Host, User-Agent, etc.).
   eq getSize(makeHttpRequest(getRequest, URL)) = 448 .
   eq getSize(makeHttpRequest(getRequest, POST_ID)) = 448 .
-  eq getSize(makeHttpRequest(getRequest, TAG)) = 448 + getSize(TAG) .
-  eq getSize(makeHttpRequest(getRequest, TAG, LIMIT)) = 448 + getSize(TAG) .
+  eq getSize(makeHttpRequest(getRequest, TAG, LIMIT, POST_ID))
+    = 448 + getSize(TAG)
+  .
   eq getSize(makeHttpRequest(getRequest)) = 448 .
 
   op getSize : HttpResponse -> Nat .
@@ -218,7 +238,8 @@ mod MASTODON_NODE is
   op gettingMedias:_ : MediaFileList -> Attribute [ctor] .
   --- The hashtag currently being searched.
   op gettingTag:_ : Tag -> Attribute [ctor] .
-  --- The list of posts to get (usually from a hashtag search).
+  --- Pending post IDs. An incremental fetch stores the page's last fetched ID;
+  --- an empty list preserves the legacy reply format.
   op gettingPosts:_ : MasIdList -> Attribute [ctor] .
   --- The URL that was requested for download.
   --- TODO: Use gettingMediaUrls above and do not pop before receiving reply.
@@ -316,6 +337,12 @@ mod MASTODON_NODE is
   op getTag : AttributeSet -> Tag .
   eq getTag(masClAttrs, gettingTag: TAG) = TAG .
 
+  --- Return the pending post IDs or the page's last fetched ID.
+  ---                            client state
+  op getGettingPosts           : AttributeSet -> MasIdList .
+  eq getGettingPosts(masClAttrs, gettingPosts: MAS_ID_LIST) = MAS_ID_LIST .
+  eq getGettingPosts(masClAttrs) = emptyMasIdList [owise] .
+
   op getPostingText : AttributeSet -> String .
   eq getPostingText(masClAttrs, postingText: POST_TEXT) = POST_TEXT .
 
@@ -385,13 +412,25 @@ mod MASTODON_NODE is
   op get : MasId Address Address -> HttpMsg .
   eq get(postId, toAddr, fromAddr) = makeHttpMsg(makeHttpRequest(getRequest, postId), toAddr, fromAddr) .
 
-  --- Get all posts with hashtag.
-  op get : Tag Address Address -> HttpMsg .
-  eq get(hashtag, toAddr, fromAddr) = makeHttpMsg(makeHttpRequest(getRequest, hashtag), toAddr, fromAddr) .
-
-  --- Get all posts with hashtag but limit their number.
-  op get : Tag Nat Address Address -> HttpMsg .
-  eq get(hashtag, LIMIT, toAddr, fromAddr) = makeHttpMsg(makeHttpRequest(getRequest, hashtag, LIMIT), toAddr, fromAddr) .
+  --- Omitted limits retain the existing unbounded hashtag fetch.
+  ---                            hashtag server  client
+  op get                       : Tag     Address Address -> HttpMsg .
+  eq get(hashtag, toAddr, fromAddr)
+    = get(hashtag, listInf, nilMasId, toAddr, fromAddr)
+  .
+  --- Omitted minimum IDs retain the latest-page fetch.
+  ---                            hashtag limit server  client
+  op get                       : Tag     Nat   Address Address -> HttpMsg .
+  eq get(hashtag, LIMIT, toAddr, fromAddr)
+    = get(hashtag, LIMIT, nilMasId, toAddr, fromAddr)
+  .
+  --- Construct the common fetch request; nilMasId means no minimum ID.
+  ---                            hashtag limit min_id server  client
+  op get                       : Tag     Nat   MasId  Address Address -> HttpMsg .
+  eq get(hashtag, LIMIT, postId, toAddr, fromAddr)
+    = makeHttpMsg(makeHttpRequest(getRequest, hashtag, LIMIT, postId),
+                   toAddr, fromAddr)
+  .
 
   --- Get all posts in timeline.
   op get : Address Address -> HttpMsg .
@@ -451,19 +490,79 @@ mod MASTODON_NODE is
       get(postId, getMastodonServerAddr(masClAttrs), getThisAddr(masClAttrs)) }
     .
 
-  ---Download all media from posts resulting in hashtag search.
-  op downloadMediaAtHashtag : AttributeSet Tag -> AttributeSetMsgs .
-  eq downloadMediaAtHashtag((masClAttrs, gettingMediaUrls: URL_LIST, gettingMedias: MEDIA_FILE_LIST, gettingTag: TAG), hashtag) =
-    { pushOp((masClAttrs, gettingMediaUrls: emptyUrlList, gettingMedias: emptyMediaFileList, gettingTag: hashtag), (GET-STATUS-OP : GET-MEDIA-HASHTAG-OP)) ,
-      get(hashtag, getMastodonServerAddr(masClAttrs), getThisAddr(masClAttrs)) }
-    .
+  --- Fetch all matching posts when neither limit nor minimum ID is supplied.
+  ---                            client state hashtag
+  op downloadMediaAtHashtag    : AttributeSet Tag -> AttributeSetMsgs .
+  eq downloadMediaAtHashtag(masClAttrs, hashtag)
+    = downloadMediaAtHashtag(masClAttrs, hashtag, listInf, nilMasId)
+  .
+  --- Fetch the latest page when the minimum ID is omitted.
+  ---                            client state hashtag limit
+  op downloadMediaAtHashtag    : AttributeSet Tag     Nat -> AttributeSetMsgs .
+  eq downloadMediaAtHashtag(masClAttrs, hashtag, LIMIT)
+    = downloadMediaAtHashtag(masClAttrs, hashtag, LIMIT, nilMasId)
+  .
+  --- Common hashtag fetch. Keep the legacy reply when min_id is absent.
+  ---                            client state hashtag limit min_id
+  op downloadMediaAtHashtag    : AttributeSet Tag     Nat   MasId
+                                   -> AttributeSetMsgs
+  .
+  eq downloadMediaAtHashtag((masClAttrs,
+                             gettingMediaUrls: URL_LIST,
+                             gettingMedias: MEDIA_FILE_LIST,
+                             gettingTag: TAG,
+                             gettingPosts: MAS_ID_LIST),
+                            hashtag, LIMIT, postId)
+    = {pushOp((masClAttrs,
+                gettingMediaUrls: emptyUrlList,
+                gettingMedias: emptyMediaFileList,
+                gettingTag: hashtag,
+                gettingPosts: (if postId == nilMasId
+                               then emptyMasIdList else postId fi)),
+               GET-STATUS-OP : GET-MEDIA-HASHTAG-OP),
+        get(hashtag, LIMIT, postId, getMastodonServerAddr(masClAttrs),
+              getThisAddr(masClAttrs))}
+  .
 
-  ---Download all media from posts resulting in hashtag search but limit the number of posts returned.
-  op downloadMediaAtHashtag : AttributeSet Tag Nat -> AttributeSetMsgs .
-  eq downloadMediaAtHashtag((masClAttrs, gettingMediaUrls: URL_LIST, gettingMedias: MEDIA_FILE_LIST, gettingTag: TAG), hashtag, LIMIT) =
-    { pushOp((masClAttrs, gettingMediaUrls: emptyUrlList, gettingMedias: emptyMediaFileList, gettingTag: hashtag), (GET-STATUS-OP : GET-MEDIA-HASHTAG-OP)) ,
-      get(hashtag, LIMIT, getMastodonServerAddr(masClAttrs), getThisAddr(masClAttrs)) }
-    .
+  --- Hashtag pages are returned newest first: getNextPosts selects IDs in
+  --- that order and getTootsAtPostIds preserves it through the lookup map.
+  --- Their first post therefore has the highest ID of the selected page.
+  --- This is not a maximum operation on an arbitrary ResponseTootList.
+  --- Empty pages retain the last ID; legacy requests retain their reply shape.
+  ---                            client state statuses
+  op setFetchedPostId          : AttributeSet ResponseTootList -> AttributeSet .
+  eq setFetchedPostId(masClAttrs, emptyResponseTootList) = masClAttrs .
+  eq setFetchedPostId((masClAttrs, gettingPosts: postId),
+                       RESPONSE_TOOT : RESPONSE_TOOT_LIST)
+    = masClAttrs, gettingPosts: getPostId(RESPONSE_TOOT)
+  .
+  eq setFetchedPostId(masClAttrs, RESPONSE_TOOT_LIST) = masClAttrs [owise] .
+
+  --- Preserve the existing reply for legacy requests; incremental replies
+  --- carry the last fetched post ID even when the page has no attachments.
+  ---                            client state media
+  op createMediaResponse       : AttributeSet MediaFileList -> Content .
+  eq createMediaResponse(masClAttrs, MEDIA_FILE_LIST)
+    = (if getGettingPosts(masClAttrs) == emptyMasIdList
+       then ResponseMediaList(getTag(masClAttrs), MEDIA_FILE_LIST)
+       else ResponseMediaList(getTag(masClAttrs), MEDIA_FILE_LIST,
+                               peekMediaIdList(getGettingPosts(masClAttrs))) fi)
+  .
+
+  --- Return the completed media page and clear its temporary post ID metadata.
+  ---                            client state media
+  op finishMediaFetch          : AttributeSet MediaFileList -> AttributeSetMsgs .
+  eq finishMediaFetch((masClAttrs, gettingPosts: MAS_ID_LIST), MEDIA_FILE_LIST)
+    = {(masClAttrs, gettingPosts: emptyMasIdList),
+        (to getRequesterAddr(masClAttrs) from getThisAddr(masClAttrs) :
+          createMediaResponse((masClAttrs, gettingPosts: MAS_ID_LIST),
+                             MEDIA_FILE_LIST))}
+  .
+  eq finishMediaFetch(masClAttrs, MEDIA_FILE_LIST)
+    = {masClAttrs,
+        (to getRequesterAddr(masClAttrs) from getThisAddr(masClAttrs) :
+          createMediaResponse(masClAttrs, MEDIA_FILE_LIST))} [owise]
+  .
 
   ---Download toot.
   op downloadPost : AttributeSet MasId -> AttributeSetMsgs .
@@ -510,10 +609,11 @@ mod MASTODON_NODE is
   --- Handle a reply from the server, for a statuses by hashtag get request.
   ---              MsgAttributes ClientAttributes
   ceq handleReply(makeHttpResponse("OK", RESPONSE_TOOT_LIST), masClAttrs) =
-    handleStatusGetReply(RESPONSE_TOOT_LIST, popOp(masClAttrs))
+    handleStatusGetReply(RESPONSE_TOOT_LIST,
+                          popOp(setFetchedPostId(masClAttrs, RESPONSE_TOOT_LIST)))
       if peekOp(masClAttrs) == GET-STATUS-OP
     [ print "Handle reply for status get, received " RESPONSE_TOOT_LIST ]
-    .
+  .
 
   --- Handle a reply from the server for a get media by URL request.
   ---              MsgAttributes ClientAttributes
@@ -593,14 +693,16 @@ mod MASTODON_NODE is
           *** If currently downloading all media related to hashtag
             *** Then download the media at next url.
             then (if url == nilUrl
-                  then {(masClAttrs, opStack: popOp(OP_STACK), gettingMediaUrls: emptyUrlList), *** TODO: Replace this with a call to reassemble the media together into a message from Alice.
-                        (to getRequesterAddr(masClAttrs) from getThisAddr(masClAttrs) : ResponseMediaList(getTag(masClAttrs), emptyMediaFileList))} 
+                  then finishMediaFetch((masClAttrs,
+                                          opStack: popOp(OP_STACK),
+                                          gettingMediaUrls: emptyUrlList),
+                                         emptyMediaFileList)
                   else getMediaAtUrl((masClAttrs, opStack: OP_STACK, gettingMediaUrls: popUrlList(urlList)), url)
                  fi)
             else {(masClAttrs, opStack: popOp(OP_STACK), gettingMediaUrls: URL_LIST), nullMsg}
             *** Else we are done.
           fi)
-    .
+  .
 
   --- Handle a Get media in post by Url reply.
   ---                      MsgAttributes ClientAttributes  ClientAttributes
@@ -654,14 +756,18 @@ mod MASTODON_NODE is
       /\ masClAttrsMsg :=
          (if currentOp == GET-MEDIA-HASHTAG-OP
             then (if url == nilUrl
-                   then {(masClAttrs, opStack: OP_STACK, gettingMediaUrls: emptyUrlList),
-                         (to getRequesterAddr(masClAttrs) from getThisAddr(masClAttrs) : ResponseMediaList(getTag(masClAttrs), getMedias(masClAttrs)))}
+                   then finishMediaFetch((masClAttrs,
+                                           opStack: OP_STACK,
+                                           gettingMediaUrls: emptyUrlList),
+                                          getMedias(masClAttrs))
                    else getMediaAtUrl((masClAttrs, opStack: (currentOp : OP_STACK), gettingMediaUrls: popUrlList(URL_LIST)), url)
                  fi)
-            else {(masClAttrs, opStack: (currentOp : OP_STACK), gettingMediaUrls: emptyUrlList),
-                  (to getRequesterAddr(masClAttrs) from getThisAddr(masClAttrs) : ResponseMediaList(getTag(masClAttrs), getMedias(masClAttrs)))}
+            else finishMediaFetch((masClAttrs,
+                                    opStack: (currentOp : OP_STACK),
+                                    gettingMediaUrls: emptyUrlList),
+                                   getMedias(masClAttrs))
          fi)
-    .
+  .
   eq finishGetMediaFromPost(masClAttrs) = { masClAttrs, nullMsg } [owise] .
 
   --------------------
@@ -852,15 +958,13 @@ mod MASTODON_NODE is
     handleGetPostRequest(MAS_CLIENT_ADDR, POST_ID, masServerAttrs)
     .
 
-  --- Handle an HTTP Msg to search posts for a hashtag.
-  eq handleRequest(MAS_CLIENT_ADDR, makeHttpRequest(getRequest, TAG), seed, masServerAttrs) =
-    handleStatusSearchRequest(MAS_CLIENT_ADDR, TAG, listInf, masServerAttrs)
-    .
-
-  --- Handle an HTTP Msg to search posts for a hashtag, limiting the number of responses.
-  eq handleRequest(MAS_CLIENT_ADDR, makeHttpRequest(getRequest, TAG, LIMIT), seed, masServerAttrs) =
-    handleStatusSearchRequest(MAS_CLIENT_ADDR, TAG, LIMIT, masServerAttrs)
-    .
+  --- Handle every hashtag search in its common bounded form.
+  eq handleRequest(MAS_CLIENT_ADDR,
+                     makeHttpRequest(getRequest, TAG, LIMIT, POST_ID),
+                     seed, masServerAttrs)
+    = handleStatusSearchRequest(MAS_CLIENT_ADDR, TAG, LIMIT, POST_ID,
+                                 masServerAttrs)
+  .
 
   --- Handle an HTTP Msg to download timeline.
   eq handleRequest(MAS_CLIENT_ADDR, makeHttpRequest(getRequest), seed, masServerAttrs) =
@@ -926,14 +1030,25 @@ mod MASTODON_NODE is
 
   --- Handle request to search at most #LIMIT:Nat posts with a hashtag (immutable).
   op handleStatusSearchRequest : Address Tag Nat AttributeSet -> AttributeSetMsgs .
-  ceq handleStatusSearchRequest(MAS_CLIENT_ADDR, tag, LIMIT, masServerAttrs) =
+  eq handleStatusSearchRequest(MAS_CLIENT_ADDR, tag, LIMIT, masServerAttrs)
+    = handleStatusSearchRequest(MAS_CLIENT_ADDR, tag, LIMIT, nilMasId,
+                                 masServerAttrs)
+  .
+  --- Select the nearest newer posts from the existing ordered hashtag index.
+  --- Without min_id, retain the legacy newest-page behavior.
+  ---                            requester hashtag limit min_id server state
+  op handleStatusSearchRequest : Address   Tag     Nat   MasId  AttributeSet
+                                  -> AttributeSetMsgs
+  .
+  ceq handleStatusSearchRequest(MAS_CLIENT_ADDR, tag, LIMIT, POST_ID, masServerAttrs) =
     { masServerAttrs, outMsg }
-    if masIdList := $limitMasIdList(getPostsAtHashtag(masServerAttrs, tag), LIMIT)
+    if masIdList := getNextPosts(getPostsAtHashtag(masServerAttrs, tag),
+                                  LIMIT, POST_ID)
       /\ RESPONSE_TOOT_LIST := getTootsAtPostIds(masServerAttrs, masIdList)
       /\ outMsg := makeHttpMsg(makeHttpResponse("OK", RESPONSE_TOOT_LIST),
                                MAS_CLIENT_ADDR,
                                getThisAddr(masServerAttrs))
-    .
+  .
   --- TODO: Handle fail.
 
   --- Handle request to get a timeline (immutable).

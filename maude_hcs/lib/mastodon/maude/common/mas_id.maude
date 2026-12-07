@@ -28,6 +28,14 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 
 *** A module for Mastodon toot / post / attachment Ids.
 mod MAS_IDS is
@@ -60,14 +68,31 @@ mod MAS_IDS is
   eq listInf - LIMIT = listInf .
   --- Limit a Mastodon Id List to #LIMIT number of Ids.
   op $limitMasIdList : MasIdList Nat -> MasIdList .
-  ceq $limitMasIdList((postId : MAS_ID_LIST), LIMIT) =
-    postId : $limitMasIdList(MAS_ID_LIST, LIMIT - 1)
-    if LIMIT > 0
-    .
+  eq $limitMasIdList((postId : MAS_ID_LIST), s LIMIT) =
+    postId : $limitMasIdList(MAS_ID_LIST, LIMIT)
+  .
   eq $limitMasIdList(MAS_ID_LIST, 0) = emptyMasIdList .
   eq $limitMasIdList(MAS_ID_LIST, listInf) = MAS_ID_LIST .
   eq $limitMasIdList(emptyMasIdList, LIMIT:Nat)  = emptyMasIdList .
   eq $limitMasIdList(MAS_ID_LIST, LIMIT:Nat) = MAS_ID_LIST [owise] .
+
+  --- Select the next matching posts above min_id, nearest IDs first, then
+  --- return them newest first as Mastodon does. Walk the ordered tag index
+  --- from its oldest end; IDs need not be contiguous. Zero includes the
+  --- earliest stored post because allocated IDs start above zero.
+  --- nilMasId preserves the existing newest-page API without a lower bound.
+  ---                        newest-first IDs limit min_id
+  op getNextPosts          : MasIdList        Nat   MasId -> MasIdList .
+  eq getNextPosts(MAS_ID_LIST, LIMIT, nilMasId)
+    = $limitMasIdList(MAS_ID_LIST, LIMIT)
+  .
+  eq getNextPosts(emptyMasIdList, LIMIT, minId:Nat) = emptyMasIdList .
+  eq getNextPosts(MAS_ID_LIST, 0, minId:Nat) = emptyMasIdList .
+  eq getNextPosts(MAS_ID_LIST : postId:Nat, s LIMIT, minId:Nat)
+    = (if postId:Nat > minId:Nat
+       then getNextPosts(MAS_ID_LIST, LIMIT, minId:Nat) : postId:Nat
+       else getNextPosts(MAS_ID_LIST, s LIMIT, minId:Nat) fi)
+  .
 
 endm
 eof

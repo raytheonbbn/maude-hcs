@@ -28,6 +28,14 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 sload cm-aux.maude
 
 fmod RB-DEFRAGMENT is
@@ -147,11 +155,11 @@ if (to cmsAddr from umAddr : actionQ(ract)) := msg
 ceq srcvActionQ(attrs, "download", msg0) = {attrs2,msg}
 if (to cmsAddr from umAddr : actionQ(ract) ) := msg0
 /\ attrs0, replyTo: null, w4c: null := attrs
-/\ attrs1, mcAddress: mcAddr := attrs
+/\ mcAddr := getMcAddress(attrs)
 /\ hashtag := getCurrentRecvHashtag(attrs)
 /\ msg1 := (to mcAddr from cmsAddr : fetchQ(hashtag))
 /\ msg := (to mcAddr from cmsAddr : 
-             translateFetchQ(fetchQ(hashtag)))
+             translateFetchQ(fetchQ(hashtag), getLastPostId(attrs)))
 /\ attrs2 := attrs0, replyTo: msg0, w4c: msg1
 [ print "Raceboat cm " cmsAddr " got fetch request, set replyTo " msg0 " and w4c " msg1 ]
 .
@@ -189,6 +197,15 @@ eq newImageList(image :: imagel,processed)
 ---                              CM state     fetch reply
 op srcvFetchR                  : AttributeSet Msg         -> AttributeSetMsgs .
 eq srcvFetchR(attrs,msg) = {attrs,null} [owise] .
+
+--- A complete page updates the last fetched ID before the image/decode path.
+--- Ignore replies that do not belong to the outstanding hashtag request.
+ceq srcvFetchR(attrs, (to cmsAddr from mcAddr :
+                        fetchR(imagel, ht, postId:MasId)))
+  = srcvFetchR(setLastPostId(attrs, postId:MasId),
+                (to cmsAddr from mcAddr : fetchR(imagel, ht)))
+  if getW4c(attrs) == (to mcAddr from cmsAddr : fetchQ(ht))
+.
 
 ---- w Hashtag download no new images
 ceq srcvFetchR(attrs,(to cmsAddr from mcAddr :

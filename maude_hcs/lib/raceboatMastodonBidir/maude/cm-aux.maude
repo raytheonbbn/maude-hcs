@@ -28,6 +28,14 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 set show advisories off .
 
 sload ../../common/maude/byteseq.maude
@@ -45,6 +53,7 @@ mod CONTENT-MANAGER is
   inc ACTOR-MODEL .
   inc HASHTAG-MANAGER .
   inc IRC-BYTESEQ-INTERFACE .
+  pr MAS_IDS .
   --- Add TCP-ANALYTICAL-MODEL for FloatLists. (Do not want to redefine)
   pr TCP-ANALYTICAL-MODEL .
 
@@ -81,6 +90,9 @@ op rcvHashTagAtts:_ : AttributeSet -> Attribute [ctor] .
 op pendingFilesR:_ : ByteSeqL -> Attribute [ctor] .
 op receivedChunks:_ : ByteSeqL -> Attribute [ctor] .
 op processedImages:_ : ByteSeqL -> Attribute [ctor] .
+--- Last completed hashtag page. Zero starts before the earliest positive ID,
+--- so a new or reconstructed content manager fetches the oldest page first.
+op lastPostId:_                : MasId -> Attribute [ctor] .
 op currentFragsR:_  : ByteSeqL -> Attribute [ctor] .
 
 ---- shared
@@ -257,6 +269,19 @@ op getW4c                      : AttributeSet -> Config .
 eq getW4c(attrs, w4c: REQUEST:Config) = REQUEST:Config .
 eq getW4c(attrs) = null [owise] .
 
+--- Return the last fetched status ID, or zero before the first page.
+---                              CM state
+op getLastPostId               : AttributeSet -> MasId .
+eq getLastPostId(attrs, lastPostId: postId:MasId) = postId:MasId .
+eq getLastPostId(attrs) = 0 [owise] .
+
+--- Record a completed page's highest ID without changing its download state.
+---                              CM state     min_id
+op setLastPostId               : AttributeSet MasId -> AttributeSet .
+eq setLastPostId((attrs, lastPostId: previous:MasId), postId:MasId)
+  = attrs, lastPostId: postId:MasId
+.
+
 --- Return the postingWeird attribute (Boolean), or false when absent.
 ---                              CM state
 op getPostingWeird             : AttributeSet -> Bool .
@@ -285,6 +310,7 @@ eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr,
    postingWeird: false, 
    weirdFileRcvTimes: nilFloatList, 
    processedImages: nilBS,
+   lastPostId: 0,
    --- receiving attributes   
    rcvHashTagAtts: initHashtagAttrs(hashRcv), 
    currentFragsR: nilBS,
@@ -295,7 +321,7 @@ eq mkCMSndRcvActor(cmAddr, edAddr, mcAddr,sndrcvAddr,
    w4c: null,
    replyTo: null
   >
-  .
+.
 
 --- Return the local IRC destination.
 ---                              CM state
