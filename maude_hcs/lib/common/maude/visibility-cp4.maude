@@ -1,0 +1,93 @@
+sload  structured-addresses 
+*** sload ../common/maude/adversary-cp3
+sload ../../../deps/dns_formalization/Maude/common/actor
+
+***(
+  op ept : -> AddrSet [ctor] .
+  op _;;_ : AddrSet AddrSet -> AddrSet [ctor comm assoc id: ept] .
+  )
+
+view NetId from TRIV to STRUCTURED-ADDRESSES is
+  sort Elt to NetId .
+endv  
+  
+view AddrSet from TRIV to ADDRESS is
+  sort Elt to AddrSet .
+ endv  
+  
+mod VISIBILITY is
+***  inc ADVERSARY-CP3-DATA .
+  inc ADDRESS .
+  inc STRUCTURED-ADDRESSES .
+  inc MAP{NetId,AddrSet} .
+
+vars str : String .
+vars vp nid : NetId .
+vars j : Nat .
+vars nidAddrsM : Map{NetId,AddrSet} .
+vars addrs : AddrSet .
+vars addr cAddr sAddr : Address .
+
+**** to be defined in each scenario file
+op visibilityMap : -> Map{NetId,AddrSet} . 
+eq visibilityMap = empty [owise] .
+
+
+op hasAddr : AddrSet Address -> Bool .
+eq hasAddr(addrs ;; addr,addr) = true .
+eq hasAddr(addrs,addr) = false [owise] .
+
+op vpSees : Map{NetId,AddrSet} NetId Address -> Bool .
+eq vpSees(nidAddrsM,ixpN,addr) = true .
+ceq vpSees(nidAddrsM,vp,addr) = hasAddr(addrs,addr)
+if vp =/= ixpN
+/\ addrs := (if $hasMapping(nidAddrsM, vp) 
+             then nidAddrsM[vp]
+             else ept
+             fi) .
+
+eq vpSees(nidAddrsM,vp,addr) = false [owise] .
+
+--- scenario specific ops
+op isVisAdr : NetId Address -> Bool .
+eq isVisAdr(nid,addr) = false [owise] .
+
+eq isVisAdr(nid,addr)  = 
+  (if nid == ixpN
+   then true
+   else vpSees(visibilityMap,nid,addr) 
+   fi ) .
+
+***
+op getLabelFromEndPts : Address Address
+ -> String .
+eq getLabelFromEndPts(cAddr,sAddr) = "unknown" [owise] .
+
+
+op isChannelFlow : String Address Address -> Bool .
+eq isChannelFlow(str,cAddr,sAddr) =
+   str ==  getLabelFromEndPts(cAddr,sAddr) .
+                        
+
+endm
+
+eof
+
+Add to smc -- needs FlowMap
+op isChannelFlow : String FlowId -> Bool .
+eq isChannelFlow(str,flowId) =    
+       isChannelFlow(str, getFlowClient(flowId),   
+                          getFlowServer(flowId)) .
+
+
+***( 
+sload ../../../deps/dns_formalization/Maude/dns/common/prelim.maude
+
+mod TEST-VISIBILITY is
+  inc VISIBILITY .
+***  inc MSG .
+  
+
+endm
+
+)
