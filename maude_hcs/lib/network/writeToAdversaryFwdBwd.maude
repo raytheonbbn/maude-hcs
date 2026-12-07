@@ -1,0 +1,176 @@
+sload ../common/maude/flowMap
+*** sload ../common/maude/common_sorts
+sload ./genTPL-cp4
+sload ./tcp_socket 
+
+**** fid(cli,srv,cnxId)
+
+mod WRITE-TO-ADVERSARY is
+  inc GEN-TPL-CP4 .
+  inc CONNXN .
+  *** inc FLOW-MAP .
+  *** inc COMMON_SORTS .
+  
+  
+vars  clientAddr serverAddr tgt src : Address .
+vars content : Content .
+vars timeListAtDstFwd timeListAtIxpFwd 
+     timeListAtDstBwd timeListAtIxpBwd 
+     fl0 fl1 : FloatList .
+vars timeListAtDst timeListAtIxp 
+     ackTimeListAtIxp ackTimeListAtSender :  FloatList .
+vars sizeListFwd sizeListBwd : NatList .
+vars sizeList ackSizeList : NatList .
+vars flowAttrs flowAttrs0 advAttrs advAttrs0 advAttrs1
+     : AttributeSet .
+vars msg : Msg .
+vars msgs : Config .
+vars cnxId : Nat .
+vars NOW f0 f1 : Float .
+vars isNew? isFwd? : Bool .
+vars msgFwdPkts msgBwdPkts fwdFlowPkts bwdFlowPkts 
+     : TPktList .
+vars fwdpktl0 bwdpktl0 fwdpktl bwdpktl fwdpktl1 bwdpktl1
+       : TPktList .
+vars flid flowId : FlowId .
+vars fmap flowMap flowMap1 : FlowMap .
+
+**** convert tcpSend msgs return to single msg or null
+op getMsgFromSchedMsg  : Config -> Config .
+eq getMsgFromSchedMsg([d:Float,msg:Msg,p:Nat])                    = msg:Msg .
+eq getMsgFromSchedMsg(c:Config) = null [owise] .
+
+
+op writeToAdversaryFwdBwd : 
+---- cnxAttrs    advAttrs    
+   AttributeSet  AttributeSet Address Config Nat Bool Float 
+   -> AttrsAttrsMsgsNat .
+   
+**** fake call with null msgs
+eq writeToAdversaryFwdBwd(
+  flowAttrs, advAttrs, clientAddr, msgs, cnxId, isNew?, NOW) 
+  = {flowAttrs,advAttrs,null,0}
+  [owise] .
+     
+**** an actual msg to process 
+ceq writeToAdversaryFwdBwd(
+    flowAttrs,
+    advAttrs,
+    clientAddr,
+    msgs,
+    cnxId,
+    isNew?,  --- first msg of connection
+    NOW)
+= {flowAttrs0,advAttrs1,null, 0}
+if msg := getMsgFromSchedMsg(msgs)
+/\ (flowAttrs0,   
+  timesAtDst: timeListAtDst,
+  timesAtIxp: timeListAtIxp,
+  ackTimesAtIxp: ackTimeListAtIxp,
+  ackTimesAtSender: ackTimeListAtSender,
+  sizes: sizeList,
+  ackSizes: ackSizeList)
+    := flowAttrs
+/\ msgFwdPkts :=   
+    genTsxrPkts(timeListAtDst,
+                timeListAtIxp, 
+                sizeList,
+                isNew?,
+                NOW)
+/\ msgBwdPkts := 
+    genTsxrPkts(ackTimeListAtSender,
+                ackTimeListAtIxp, 
+                ackSizeList,
+                isNew?,
+                NOW +
+                 firstAckSndTime(timeListAtDst)
+                )
+/\ (to tgt from src : content) := msg
+/\ isFwd? := (src == clientAddr)  
+/\ serverAddr := (if isFwd? then tgt else src fi)
+/\ advAttrs1 :=
+    addFlowRecords(advAttrs,clientAddr,serverAddr,
+             isNew?,isFwd?,
+             cnxId,msgFwdPkts,msgBwdPkts)
+.
+
+***(
+      rcvTimes   ixpTimes  sizes   new? time
+op genTsxrPkts 
+   : FloatList FloatList  NatList Bool Float 
+   -> TPktList .
+)
+
+--- firstAckSndTime(timeListAtDstFwd)
+op firstAckSndTime : FloatList -> Float .  
+eq firstAckSndTime(f0 :: f1 :: timeListAtDstFwd)
+       = f1 .
+eq firstAckSndTime(f0) = f0 .
+eq firstAckSndTime(nilFloatList) = 0.0 .
+
+
+op addFlowRecords : AttributeSet Address Address
+                    Bool Bool Nat 
+                    TPktList TPktList
+                    -> AttributeSet .
+
+ceq addFlowRecords(advAttrs,clientAddr,serverAddr,
+                   isNew?,isFwd?, cnxId,
+                   msgFwdPkts,msgBwdPkts)
+= advAttrs0, tcp: flowMap1
+if fwdFlowPkts := (if isFwd?
+              then msgFwdPkts 
+              else msgBwdPkts fi)
+/\ bwdFlowPkts := (if isFwd?
+              then msgBwdPkts 
+              else msgFwdPkts fi)
+/\ flowId := fid(clientAddr,serverAddr,cnxId)
+/\ (advAttrs0, tcp: flowMap) := advAttrs
+/\ flowMap1 := addToFlowMap(flowMap, flowId,
+                          fwdFlowPkts,bwdFlowPkts)
+.
+
+op addToFlowMap : 
+   FlowMap FlowId TPktList TPktList -> FlowMap .
+
+ceq addToFlowMap((fmap 
+                   (flid ~> [fwdpktl0,bwdpktl0]) ),
+                 flid,fwdpktl, bwdpktl)
+   =
+  (fmap (flid ~> [fwdpktl1,bwdpktl1]) )            
+if fwdpktl1 := mergeTPktList(fwdpktl0,fwdpktl)
+/\ bwdpktl1 := mergeTPktList(bwdpktl0,bwdpktl)
+.
+
+eq addToFlowMap(fmap,flid,fwdpktl, bwdpktl)
+   =
+   (fmap (flid ~> [fwdpktl,bwdpktl])) 
+  [owise]  .
+
+endm
+eof
+
+***(timesAtDst: timeListAtDstFwd,
+    timesAtIxp: timeListAtIxpFwd,
+    sizes: sizeListFwd,
+    timesAtDst: timeListAtDstBwd,
+    timesAtIxp: timeListAtIxpBwd,
+    sizes: sizeListBwd) 
+***(
+/\ msgFwdPkts :=   
+    genTsxrPkts(timeListAtDstFwd,
+                timeListAtIxpFwd, 
+                sizeListFwd,
+                isNew?,
+                NOW)
+)
+***(
+/\ msgBwdPkts := 
+    genTsxrPkts(timeListAtDstBwd,
+                timeListAtIxpBwd, 
+                sizeListBwd,
+                isNew?,
+                NOW +
+                 firstAckSndTime(timeListAtDstFwd)
+                )
+)

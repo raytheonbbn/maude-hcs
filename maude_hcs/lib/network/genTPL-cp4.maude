@@ -1,0 +1,110 @@
+set show advisories off .
+
+**** sload ../common/maude/adversary-cp3-clt
+sload ../common/maude/flowMap
+sload ../common/maude/common_sorts
+
+mod GEN-TPL-CP4 is
+  inc FLOW-MAP .
+  inc COMMON_SORTS .
+
+***(
+input:  rcvFL ixpFL sizeL isNew? startT
+
+generator state
+  name     init     update
+  startT    T       -
+  sndDelay  snd(rcvFL) - first(rcvFL) -
+-----  >
+  curT      T       + sndDelay   -- for send time
+  rcvl      rcvFL   tail
+  ixpl      ixpFL   tail
+  sizel     sizeL   tail
+  new?      connectionReuse   false
+)
+
+vars tpktl tpktl0 : TPktList .
+vars tpkt : TPkt .
+vars rcvFL ixpFL rcvFLm ixpFLm : FloatList .
+vars sizeL : NatList .
+vars n : Nat .
+vars new? : Bool .
+vars startT sndDelay nextSndDelay curT  f f0 f1 : Float .
+vars fl0 fl1 fl : FloatList . 
+
+---- the time between pkt arrivals  
+op estSendDelay : FloatList -> Float .
+eq estSendDelay(f0 :: f1 :: fl) = f1 - f0 .
+eq estSendDelay(fl) = 0.0 [owise] .
+
+***** to fix rouning error making  floatlist not monotonic
+op ensureMonotonic : FloatList FloatList -> FloatList .
+eq ensureMonotonic(nilFloatList, fl1) = fl1 .
+eq ensureMonotonic(f , fl1) = fl1 :: f .
+**** fl1 mon, last(fl1) <= f0
+eq ensureMonotonic(f0 :: f1 :: fl0 , fl1) = 
+  (if f0 <= f1 
+  then ensureMonotonic(f1 :: fl0 , fl1 :: f0) 
+  else ensureMonotonic(f0 :: fl0 , fl1 :: f0) 
+  fi)
+  .
+**** rcvTimes   ixpTimes  sizes   new? time
+op genTsxrPkts 
+   : FloatList FloatList  NatList Bool Float 
+   -> TPktList .
+
+op genTsxrPkts$ : FloatList FloatList NatList 
+    ****          new? startT sndD curT  
+                  Bool Float Float Float TPktList 
+                  -> TPktList .
+
+***(
+ceq genTsxrPkts(rcvFL,ixpFL,sizeL,new?,startT)
+  = genTsxrPkts$(rcvFL,ixpFL,sizeL,new?,
+                 startT,sndDelay,startT,nilTPkt)
+if sndDelay := estSendDelay(rcvFL) .
+)
+
+ceq genTsxrPkts(rcvFL,ixpFL,sizeL,new?,startT)
+  = genTsxrPkts$(rcvFLm,ixpFLm,sizeL,new?,
+                 startT,sndDelay,startT,nilTPkt)
+if rcvFLm := ensureMonotonic(rcvFL,nilFloatList)
+/\ ixpFLm := ensureMonotonic(rcvFL,nilFloatList)
+/\ sndDelay := estSendDelay(rcvFLm) .
+
+eq genTsxrPkts$(nilFloatList,nilFloatList,  
+            sizeL,new?,startT,sndDelay,curT,tpktl)
+  = tpktl .
+
+ceq genTsxrPkts$(f0 :: rcvFL, f1 :: ixpFL,
+                 n :: sizeL,
+                 new?,startT,sndDelay,curT,tpktl)
+= genTsxrPkts$(rcvFL,ixpFL,sizeL,
+                 false,startT,
+                 nextSndDelay,curT + sndDelay,
+                 tpktl :; tpkt)             
+if tpkt := tp(curT,f1 + startT,f0 + startT, new?,n)
+/\ nextSndDelay := estSendDelay(rcvFL)             
+.
+
+ceq genTsxrPkts$(nilFloatList, f1 :: ixpFL,
+                 n :: sizeL,
+                 new?,startT,sndDelay,curT,tpktl)
+= genTsxrPkts$(nilFloatList,ixpFL,sizeL,
+                 false,startT,
+                 nextSndDelay,curT + sndDelay,
+                 tpktl :; tpkt)             
+if tpkt := tp(curT,f1 + startT, infty, new?,n)
+/\ nextSndDelay := estSendDelay(ixpFL)             
+.
+
+**** should not happen
+ceq[ixp-missing-pkt]:
+  genTsxrPkts$(nilFloatList, ixpFL,  sizeL,
+               new?,startT,sndDelay,curT,tpktl)
+ = tpktl 
+if ixpFL == nilFloatList  or sizeL == nilNatList     
+[print "genTsxrPkts ixpFL , sizeL different length: ixpFL = " ixpFL " sizeL = " sizeL]
+.
+        
+endm                
