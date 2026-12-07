@@ -1,0 +1,292 @@
+set show advisories off .
+sload ../network/_net_aux .
+
+mod TEST-WTAFB is
+  inc NETWORK_NODE .
+    
+vars n : Nat .
+vars attrs attrs1 attrs2 : AttributeSet .
+vars msgs : Config .
+vars nl : NatList .
+vars fl : FloatList .
+
+**** Scenario bits
+op mkAd : Nat -> Address .
+op mcAd1 : -> Address .
+ops msAd mcAd netAd pubAd : -> Address .
+    
+op LinkType-2 : -> AttributeSet .
+eq LinkType-2 = 
+  (delayStd: 0.),
+  (delayType: "Constant"),
+  (delayMean: 0.),
+  (delayConst: 0.005),
+  (noiseMin: 0.),
+  (noiseMax: 0.00001),
+  (dropP: 0.),
+  (canDrop: false)
+  .
+
+eq LinkData =
+  aaa(msAd,IXP-DEFAULT-ADDR,LinkType-2)
+  aaa(IXP-DEFAULT-ADDR,msAd,LinkType-2)
+  aaa(IXP-DEFAULT-ADDR,mcAd,LinkType-2)
+  aaa(mcAd,IXP-DEFAULT-ADDR,LinkType-2)
+  aaa(IXP-DEFAULT-ADDR,mcAd1,LinkType-2)
+  aaa(mcAd1,IXP-DEFAULT-ADDR,LinkType-2)
+. 
+
+ops LINK-ATTRS-0  LINK-ATTRS-1 : -> AttributeSet .
+eq LINK-ATTRS-0 = 
+     getLinkData((to IXP-DEFAULT-ADDR  from mcAd : fakeC(7234))) .
+eq LINK-ATTRS-1 = 
+    getLinkData((to msAd from IXP-DEFAULT-ADDR : fakeC(7234)) ) .
+ 
+***(
+op flAttrsLast : -> AttributeSet .
+eq flAttrsLast = (
+timePacketListAtDst: timeListAtDst,
+timePacketListAtIxp: timeListAtIxp,
+timeAckListAtIxp: ackTimeListAtIxp,
+timeAckListAtSender: ackTimeListAtSender,
+sizes: sizeList,
+ackSizes: ackSizeList
+) .
+)
+
+**** tcp model attributes
+op getTimeListAtDst : AttributeSet -> FloatList .
+eq getTimeListAtDst((attrs,timesAtDst: fl)) = fl .
+
+op getTimeListAtIxp : AttributeSet -> FloatList .
+eq getTimeListAtIxp((attrs,timesAtIxp: fl)) = fl .
+
+op getAckTimeListAtSender : AttributeSet -> FloatList .
+eq getAckTimeListAtSender((attrs,ackTimesAtSender: fl)) = fl .
+
+op getAckTimeListAtIxp : AttributeSet -> FloatList .
+eq getAckTimeListAtIxp((attrs,ackTimesAtIxp: fl)) = fl .
+
+op getSizeList : AttributeSet -> NatList .
+eq getSizeList((attrs, sizes: nl))  = nl .
+op getAckSizeList : AttributeSet -> NatList .
+eq getAckSizeList((attrs, ackSizes: nl))  = nl .
+
+ 
+ops NOW NOW1 :  -> Float .
+eq NOW = 5.0 .
+eq NOW1 = 6.0 .
+    
+op getASet : AttributeSetMsgsNat -> AttributeSet .
+eq getASet({attrs,msgs,n}) = attrs .
+
+op getAtts2 : AttrsAttrsMsgsNat -> AttributeSet .
+eq getAtts2({attrs1,attrs2,msgs,n}) = attrs2 .
+
+op fakeC : Nat -> Content .
+eq getSize(fakeC(n)) = n .
+
+
+op netAtts : -> AttributeSet .
+eq netAtts = (thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, connxnCount: 0, persistTcpConnxns: empty, ephTcpConnxns: empty) .
+
+op advAtts : -> AttributeSet .
+eq advAtts = (tcp: mtFlowMap) .
+
+---- simulating handleTcpFwdTx persistant case
+op cnxH : -> ConnxnHandle .
+eq cnxH = makeConnxnHandle(msAd,mcAd, true, 0) .  --- ctor
+op cnxAtts  : -> AttributeSet .
+eq cnxAtts = getOrMakeConnxn(netAtts, cnxH) .
+***(
+dstAddr: msAd, srcAddr: mcAd, persist: true,
+    connxnId: 0, connxnReady: false, fwdFlow: (queuedMsgs:
+    emptyMsgQueue, flowBusy: false, req: null), revFlow: (
+    queuedMsgs: emptyMsgQueue, req: null)
+ )   
+
+************************* request msg mc->ms
+op cnxAttsReqMsg : -> AttributeSet .
+
+eq cnxAttsReqMsg = 
+   enqueueMsg(cnxAtts, (to msAd from mcAd : fakeC(7234)), true) .
+op flAttsReq  : -> AttributeSet .
+eq flAttsReq = getFwdFlow(cnxAttsReqMsg) .
+***(
+queuedMsgs: (to msAd from mcAd : fakeC(7234)), 
+flowBusy: false, req: null
+)
+
+op flAttsMsgsJReq : -> AttributeSetMsgsNat .
+op flAttsLastReq : -> AttributeSet .
+
+**** isReady true  doesn't seem to matter to tcpSend
+eq flAttsMsgsJReq = tcpSend(flAttsReq, 4, NOW) .
+eq flAttsLastReq = getASet(flAttsMsgsJReq) .
+
+
+op msgFwdPkts : -> TPktList .
+eq msgFwdPkts =
+   genTsxrPkts(getTimeListAtDst(flAttsLastReq),
+                getTimeListAtIxp(flAttsLastReq),
+                getSizeList(flAttsLastReq),
+                false,
+                5.0) .
+
+op msgBwdPkts : -> TPktList .
+eq msgBwdPkts = 
+    genTsxrPkts(getAckTimeListAtSender(flAttsLastReq),
+                getAckTimeListAtIxp(flAttsLastReq), 
+                getAckSizeList(flAttsLastReq),
+                false,
+                5.0 +
+           firstAckSndTime(getTimeListAtDst(flAttsLastReq))
+                ) .
+
+op flId : -> FlowId .
+eq flId = fid(mcAd,msAd,0) .
+
+op flMapFwd  : -> FlowMap .
+eq flMapFwd = addToFlowMap(mtFlowMap, flId,
+                          msgFwdPkts,msgBwdPkts) .
+
+********************  msg1 srv2cli **********************
+**** netAtts cnxH cnxAtts as for msg cli2srv
+op cnxAttsTrans1 : -> AttributeSet .
+eq cnxAttsTrans1 = 
+    enqueueMsg(cnxAtts, (to mcAd from msAd : fakeC(9723)), true) .
+***(
+dstAddr: msAd, srcAddr: mcAd, persist: true, connxnId: 0, connxnReady: false, fwdFlow: (queuedMsgs: (to mcAd from msAd : fakeC(9723)), flowBusy: false, req: null), revFlow: (queuedMsgs: emptyMsgQueue, req: null)
+)
+
+op flAtts1    : -> AttributeSet .
+eq flAtts1 = getFwdFlow(cnxAttsTrans1) .
+
+op flAttsMsgsJRsp : -> AttributeSetMsgsNat .
+op flAttsLastRsp : -> AttributeSet .
+
+eq flAttsMsgsJRsp = tcpSend(flAtts1, 4, NOW1) .
+eq flAttsLastRsp = getASet(flAttsMsgsJRsp) .
+
+
+**** flId same as req msg
+op msgFwdPkts1 : -> TPktList .   
+eq msgFwdPkts1 =   
+   genTsxrPkts(getTimeListAtDst(flAttsLastRsp),
+                getTimeListAtIxp(flAttsLastRsp),
+                getSizeList(flAttsLastRsp),
+                false,
+                NOW1) .
+
+op msgBwdPkts1 : -> TPktList .
+eq msgBwdPkts1 = 
+    genTsxrPkts(getAckTimeListAtSender(flAttsLastRsp),
+                getAckTimeListAtIxp(flAttsLastRsp), 
+                getAckSizeList(flAttsLastRsp),
+                false,
+                NOW1 +
+           firstAckSndTime(getTimeListAtDst(flAttsLastRsp))
+                ) .
+
+op flMapRsp : -> FlowMap .
+eq flMapRsp = addToFlowMap(mtFlowMap, flId,
+                          msgFwdPkts1,msgBwdPkts1) .
+
+op flMapFwdRsp : -> FlowMap .
+eq flMapFwdRsp = addToFlowMap(flMapFwd, flId,
+                          msgFwdPkts1,msgBwdPkts1) .
+
+op advAttsC2S : -> AttributeSet .
+op advAttsS2C : -> AttributeSet .
+op advAttsC2S2C : -> AttributeSet .
+
+eq advAttsC2S = 
+     addFlowRecords(tcp: mtFlowMap,mcAd,msAd,
+                    false,true,
+                    0,msgFwdPkts,msgBwdPkts) .
+
+eq advAttsS2C =
+     addFlowRecords(tcp: mtFlowMap,mcAd,msAd,
+                    false,false,
+                    0,msgFwdPkts1,msgBwdPkts1) .
+                    
+eq advAttsC2S2C =
+     addFlowRecords(advAttsC2S,mcAd,msAd,
+                    false,false,
+                    0,msgFwdPkts1,msgBwdPkts1) .
+
+
+************************* request msg mc1->ms
+op cnxH1 : -> ConnxnHandle .
+eq cnxH1 = makeConnxnHandle(msAd,mcAd1,true, 0) . --- ctor
+op cnxAtts1  : -> AttributeSet .
+eq cnxAtts1 = getOrMakeConnxn(netAtts, cnxH1) .
+
+op cnxAttsReqMsg1 : -> AttributeSet .
+eq cnxAttsReqMsg1 = enqueueMsg(cnxAtts1, 
+               (to msAd from mcAd1 : fakeC(7774)),
+                true) .
+op flAttsReq1  : -> AttributeSet .
+eq flAttsReq1 = getFwdFlow(cnxAttsReqMsg1) .
+
+op flAttsMsgsJReq1 : -> AttributeSetMsgsNat .
+op flAttsLastReq1 : -> AttributeSet .
+
+**** isReady true  doesn't seem to matter to tcpSend
+eq flAttsMsgsJReq1 = tcpSend(flAttsReq1, 4, 5.5) .
+
+eq flAttsLastReq1 = getASet(flAttsMsgsJReq1) .
+
+op msgFwdPkts2 : -> TPktList .
+eq msgFwdPkts2 =
+   genTsxrPkts(getTimeListAtDst(flAttsLastReq1),
+                getTimeListAtIxp(flAttsLastReq1),
+                getSizeList(flAttsLastReq1),
+                false,
+                5.5) .
+
+op msgBwdPkts2 : -> TPktList .
+eq msgBwdPkts2 = 
+    genTsxrPkts(getAckTimeListAtSender(flAttsLastReq1),
+                getAckTimeListAtIxp(flAttsLastReq1), 
+                getAckSizeList(flAttsLastReq1),
+                false,
+                5.5 +
+         firstAckSndTime(getTimeListAtDst(flAttsLastReq1))
+                ) .
+
+op flId : -> FlowId .
+eq flId = fid(mcAd1,msAd,0) .
+
+op advAttsC2S1 : -> AttributeSet .
+op advAttsC2S2CC12S : -> AttributeSet .
+
+eq advAttsC2S1 = 
+     addFlowRecords(tcp: mtFlowMap,mcAd1,msAd,
+                    false,true,
+                    0,msgFwdPkts2,msgBwdPkts2) .
+
+eq advAttsC2S2CC12S =
+     addFlowRecords(advAttsC2S2C,mcAd1,msAd,
+                    false,false,
+                    0,msgFwdPkts2,msgBwdPkts2) .
+
+**************************************************
+
+op flAttsAdvAttsMsgsJReq1 : -> AttrsAttrsMsgsNat .
+
+op advlAttsLastReq1 : -> AttributeSet .
+eq advlAttsLastReq1 = getAtts2(flAttsAdvAttsMsgsJReq1) .
+
+eq flAttsAdvAttsMsgsJReq1 =
+   writeToAdversaryFwdBwd(flAttsLastReq1,tcp: mtFlowMap,
+                          mcAd1,
+                        (to msAd from mcAd1 : fakeC(7774)),
+                          0, true, 5.5) .
+**** tcppersist
+op flAttsAdvAttsMsgsJReq1h : -> AttrsAttrsMsgsNat .
+eq flAttsAdvAttsMsgsJReq1h = handleTcpFwdTx(netAtts, tcp: mtFlowMap,(to tcp(msAd) from mcAd : fakeC(7774)), 4, NOW) .
+
+endm
+
+

@@ -1,0 +1,140 @@
+set show advisories off .
+
+sload test-wtafb .
+sload ../network/net_prob .
+
+mod TEST-WTAFB-NETACTOR is
+  inc TEST-WTAFB .
+  inc NETWORK_CONNECTION .
+
+vars n : Nat .
+  
+***(
+op mkAd : Nat -> Address .
+op mcAd1 : -> Address .
+ops msAd mcAd netAd pubAd : -> Address .
+)
+
+op netAct : -> Actor .
+eq netAct =  makeTransportActor(netAd, mkAd(0), mkAd(1), pubAd, 'com . root) .
+  
+op advAd : -> Address .  
+op advAct : -> Actor .
+eq advAct = < advAd : Adversary | tcp: mtFlowMap > .
+  
+op testMsgP  : Nat -> Msg .
+eq testMsgP(n) = (to tcppersist(msAd,0) from mcAd : fakeC(n)) .
+
+op testMsgE : Nat -> Msg .
+eq testMsgE(n) = (to tcp(msAd) from mcAd : fakeC(n)) .
+
+ops iC iCP iCE : -> Config .
+eq iC = rCtr(10) netAct advAct .
+eq iCE = iC {5.0, testMsgE(7234)} .
+eq iCP = iC {5.0, testMsgP(7234)} .
+
+*** rew iC {5.0, testMsgE(7234)} .
+*** >> rCtr(10) nAE1 advAct dnsQMsg
+op nAE1 : -> Actor  .
+eq nAE1 =
+< netAd : TransportActor | thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: ( makeConnxnHandle(msAd, mcAd, false, 1) |-> dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1, connxnReady: false, fwdFlow: ( queuedMsgs: (to msAd from mcAd : fakeC(7234)), flowBusy: true, req: (to pubAd from netAd : query(connxnDnsId(netAd, makeConnxnHandle( msAd, mcAd, false, 1)), 'com . root, a))), revFlow: (queuedMsgs: emptyMsgQueue, req: null)), connxnCount: 1 >
+.
+
+op testME1 : -> ActiveMsg .
+eq testME1 =
+{5.1, (to netAd from pubAd : response(connxnDnsId(netAd, makeConnxnHandle(msAd, mcAd, false, 1)), 'com . root,nil,nil,nil,0)) } .
+
+op nAEAtts2 : -> AttributeSet .
+eq nAEAtts2 =  thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: ( makeConnxnHandle(msAd, mcAd, false, 1) |-> dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1, connxnReady: true, fwdFlow: ( queuedMsgs: emptyMsgQueue, flowBusy: true, req: null, cwnd: 2.0e+1, wMax: 2.8571428571428573e+1, tSince: 0.0, inSS: true, lastSend: 5.1400968960000002, lastAck: 5.2000968959999998), revFlow: ( queuedMsgs: emptyMsgQueue, req: null, cwnd: 1.0e+1, wMax: 1.4285714285714286e+1, tSince: 0.0, inSS: true, lastSend: -1.0, lastAck: -1.0)), connxnCount: 1
+.
+
+op advAtts1 : -> AttributeSet .
+eq advAtts1 = tcp: (fid(mcAd, msAd, 1) ~> [tp( 5.0999999999999996, 5.1099999999999994, 5.1099999999999994, true, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 1500) :; tp( 5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 52) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp( 5.1400242239999985, 5.150024224, 5.150024224, false, 1500) :; tp( 5.1400484479999982, 5.1500484479999997, 5.1500484479999997, false, 1500) :; tp(5.1400726719999978, 5.1500726719999994, 5.1500726719999994, false, 1500) :; tp(5.1400968959999975, 5.150096896, 5.150096896, false, 1494), 
+tp(5.1299999999999999, 5.1900242240000001, 5.1900242240000001, true, 52) :; tp( 5.1300484480000001, 5.1900726720000003, 5.1900726720000003, false, 52) :; tp(5.1700726719999999, 5.2300968960000001, 5.2300968960000001, false, 52)]) .
+
+
+op tatoMsg : -> Msg .
+eq tatoMsg = {5.2, (to netAd from netAd : TcpAckTimeout(dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1) )} .
+
+op nAEAtts2x : -> AttributeSet .
+eq nAEAtts2x =  
+ thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: ( makeConnxnHandle(msAd, mcAd, false, 1) |-> dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1, connxnReady: true, fwdFlow: ( queuedMsgs: emptyMsgQueue, flowBusy: true, req: null, cwnd: 2.0e+1, wMax: 2.8571428571428573e+1, tSince: 0.0, inSS: true, lastSend: 5.1400968960000002, lastAck: 5.2000968959999998), revFlow: ( queuedMsgs: emptyMsgQueue, req: null, cwnd: 1.0e+1, wMax: 1.4285714285714286e+1, tSince: 0.0, inSS: true, lastSend: -1.0, lastAck: -1.0)), connxnCount: 1
+.
+
+op nAEAtts3 : -> AttributeSet .
+eq nAEAtts3 =  
+thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: ( makeConnxnHandle(msAd, mcAd, false, 1) |-> dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1, connxnReady: true, fwdFlow: ( queuedMsgs: emptyMsgQueue, flowBusy: true, req: null, cwnd: 2.0e+1, wMax: 2.8571428571428573e+1, tSince: 0.0, inSS: true, lastSend: 5.1400968960000002, lastAck: 5.2000968959999998), revFlow: ( queuedMsgs: emptyMsgQueue, req: null, cwnd: 2.0e+1, wMax: 2.8571428571428573e+1, tSince: 0.0, inSS: true, lastSend: 5.2001453440000001, lastAck: 5.2601453440000006)), connxnCount: 1
+.
+
+op advAtts2 : -> AttributeSet .
+eq advAtts2 =  
+tcp: (fid(mcAd, msAd, 1) ~> [tp( 5.0999999999999996, 5.1099999999999994, 5.1099999999999994, true, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 1500) :; tp( 5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 52) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp( 5.1400242239999985, 5.150024224, 5.150024224, false, 1500) :; tp( 5.1400484479999982, 5.1500484479999997, 5.1500484479999997, false, 1500) :; tp(5.1400726719999978, 5.1500726719999994, 5.1500726719999994, false, 1500) :; tp(5.1400968959999975, 5.150096896, 5.150096896, false, 1494) :; tp(5.2100242240000005, 5.2300484480000007, 5.2300484480000007, false, 52) :; tp( 5.2100726720000008, 5.2300968960000009, 5.2300968960000009, false, 52) :; tp(5.210121120000001, 5.2301453440000003, 5.2301453440000003, false, 52) :; tp(5.2501453440000008, 5.2701695680000009, 5.2701695680000009, false, 52), tp(5.1299999999999999, 5.1900242240000001, 5.1900242240000001, true, 52) :; tp( 5.1300484480000001, 5.1900726720000003, 5.1900726720000003, false, 52) :; tp(5.1700726719999999, 5.2300968960000001, 5.2300968960000001, false, 52) :; tp(5.2000000000000002, 5.21, 5.21, false, 1500) :; tp(5.2000242239999999, 5.2100242240000005, 5.2100242240000005, false, 1500) :; tp(5.2000484479999995, 5.2100484480000002, 5.2100484480000002, false, 1500) :; tp( 5.2000726719999992, 5.2100726719999999, 5.2100726719999999, false, 1500) :; tp(5.2000968959999989, 5.2100968960000005, 5.2100968960000005, false, 1500) :; tp(5.2001211199999986, 5.2101211200000002, 5.2101211200000002, false, 1500) :; tp( 5.2001453439999983, 5.2101453439999998, 5.2101453439999998, false, 1129)])
+.
+
+op nAEAtts3x : -> AttributeSet .
+eq nAEAtts3x = thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: empty, connxnCount: 1
+.
+
+op nAEAtts2to : -> AttributeSet .
+eq nAEAtts2to =
+thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: empty, ephTcpConnxns: ( makeConnxnHandle(msAd, mcAd, false, 1) |-> dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1, connxnReady: true, fwdFlow: ( queuedMsgs: emptyMsgQueue, flowBusy: false, req: null, cwnd: 2.0e+1, wMax: 2.8571428571428573e+1, tSince: 0.0, inSS: true, lastSend: 5.1400968960000002, lastAck: 5.2000968959999998), revFlow: ( queuedMsgs: emptyMsgQueue, req: null, cwnd: 1.0e+1, wMax: 1.4285714285714286e+1, tSince: 0.0, inSS: true, lastSend: -1.0, lastAck: -1.0)), connxnCount: 1
+.
+    
+endm  
+eof
+
+***(
+*** rew iC {5.0, testMsgE(7234)} .
+*** >> rCtr(10) nAE1 advAct dnsQMsg
+
+*** rew rCtr(10) advAct nAE1 testME1 .
+*** >> rCtr(10) advAct1 nAE2 msg2msWflowAtts toMsg
+
+)
+
+***(
+rew rCtr(10) < advAd : Adversary | advAtts1 > < netAd : TransportActor | nAEAtts2 > {5.11, (to msAd from mcAd : fakeC(7234) :: (dstAddr: msAd, srcAddr: mcAd, persist: false, connxnId: 1 )) } .
+>>
+rCtr(10) < advAd : Adversary | advAtts1 > 
+< netAd : TransportActor | nAEAtts2x >
+[0.0, to msAd from tcpOn(mcAd,
+    makeConnxnHandle(msAd, mcAd, false, 1)) : fakeC(7234)
+
+
+then
+
+*** handle response
+rew rCtr(10) < advAd : Adversary | advAtts1 > < netAd : TransportActor | nAEAtts2x > {5.2, to tcpOn(mcAd,makeConnxnHandle(msAd, mcAd, false, 1)) from msAd : fakeC(9765)} .
+>>
+rCtr(10) < advAd : Adversary | advAtts2 > 
+         < netAd : TransportActor | nAEAtts3 >
+[1.0145344000000001e-2,to mcAd from msAd : fakeC(9765) ::
+dstAddr: msAd, srcAddr: mcAd, persist: false,connxnId: 1, 0]
+**** and fix attrs
+rew rCtr(10) < advAd : Adversary | advAtts2 > < netAd : TransportActor | nAEAtts3 > {5.20001,to mcAd from msAd : fakeC(9765) :: dstAddr: msAd, srcAddr: mcAd, persist: false,connxnId: 1} .
+>>
+rCtr(10) < advAd : Adversary | advAtts2 > 
+         < netAd : TransportActor | nAEAtts3x >
+[0.0, to mcAd from msAd : fakeC(9765), 0]
+ 
+  
+or
+**** handle TimeOut
+rew rCtr(10) < advAd : Adversary | advAtts1 > < netAd : TransportActor | nAEAtts2x > tatoMsg .
+>>
+nAEAtts2to
+[1.0, to netAd from netAd : TcpEphTerminateTimeout(makeConnxnHandle(msAd, mcAd, false, 1)), 0]
+
+rew rCtr(10) < advAd : Adversary | advAtts1 > < netAd : TransportActor | nAEAtts2 > tatoMsg .
+same as 2x?
+)
+
+
+***(
+rew rCtr(10) advAct netAct {5.0, testMsgP(7234)} .
+ rCtr(10)
+< netAd : TransportActor | thisAddr: netAd, defaultDnsRsv: pubAd, dnsName: 'com . root, persistTcpConnxns: (makeConnxnHandle(msAd, mcAd, true, 0) |-> dstAddr: msAd, srcAddr: mcAd, persist: true, connxnId: 0, connxnReady: false, fwdFlow: (queuedMsgs: (to msAd from mcAd : fakeC(7234)), flowBusy: true, req: (to pubAd from netAd : query(connxnDnsId(netAd, makeConnxnHandle(msAd, mcAd, true, 0)), 'com . root, a))), revFlow: (queuedMsgs: emptyMsgQueue, req: null, cwnd: 1.0e+1, wMax: 1.4285714285714286e+1, tSince: 0.0, inSS: true, lastSend: -1.0, lastAck: -1.0)), ephTcpConnxns: empty, connxnCount: 0
+>
+< advAd : Adversary | tcp: mtFlowMap > 
+[0.0, to pubAd from netAd : query(connxnDnsId(netAd, makeConnxnHandle(msAd, mcAd, true, 0)), 'com . root, a), 0]
+)
