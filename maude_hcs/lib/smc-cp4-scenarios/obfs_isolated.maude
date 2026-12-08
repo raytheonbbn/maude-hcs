@@ -1,0 +1,170 @@
+--- Generated CP4 experiment. Source parameters and mappings are in the manifest.
+set show advisories off .
+set print attribute off .
+
+--- Protocol libraries and user models.
+sload ../irc/irc_prob-v2.maude
+sload ../common/maude/irc-action-actor-v2.maude
+sload ../irc/irc-session-interface.maude
+sload ../irc/irc-link-interface.maude
+sload ../network/net_prob.maude
+sload ../../deps/dns_formalization/Maude/dns/probabilistic-model/dns.maude
+sload ../obfs4/obfs4_prob.maude
+
+--- irc user model from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/obfs_isolated-9459991d754e4f539055d93aab0cc145/user_models/irc/irc_casualchat.json".
+sload "models/cp4-irc-irc-casualchat.maude"
+
+--- Endpoint addresses.
+mod CP4-ADDRESSES is
+  inc ADDRESS .
+  ops client1PrimaryClientAddr client1PrimaryLeftEp client1PrimaryRightEp client1PrimaryServerAddr client2PrimaryClientAddr client2PrimaryLeftEp client2PrimaryRightEp client2PrimaryServerAddr dnsAddr ircClient1Addr ircClient2Addr ircMonitorAddr ircServer1Addr ircUser1Addr ircUser2Addr observerAddr transportAddr : -> Address .
+endm
+
+--- Network transport policy.
+mod CP4-NETWORK-POLICY is
+  inc TRANSPORT .
+  inc CP4-ADDRESSES .
+  var CP4CONNECTIONID : Nat .
+  eq transport(client1PrimaryClientAddr, CP4CONNECTIONID) = tcppersist(client1PrimaryClientAddr, CP4CONNECTIONID) .
+  eq transport(client1PrimaryServerAddr, CP4CONNECTIONID) = tcppersist(client1PrimaryServerAddr, CP4CONNECTIONID) .
+  eq transport(client2PrimaryClientAddr, CP4CONNECTIONID) = tcppersist(client2PrimaryClientAddr, CP4CONNECTIONID) .
+  eq transport(client2PrimaryServerAddr, CP4CONNECTIONID) = tcppersist(client2PrimaryServerAddr, CP4CONNECTIONID) .
+endm
+
+mod HCS_TEST is
+  inc IRC-V2 .
+  inc IRC-USER-ACTION-ACTOR-V2 .
+  inc IRC-SESSION-INTERFACE .
+  inc IRC-LINK-INTERFACE .
+  inc CP4-NETWORK-POLICY .
+  inc NETWORK_CONNECTION .
+  inc DNS .
+  inc OBFS4 .
+  inc CP4-IRC-IRC-CASUALCHAT-MAMODEL-V2 .
+
+  --- Timing and protocol parameters.
+  eq noiseMin(msg:Msg) = 0.0 .
+  eq noiseMax(msg:Msg) = 0.00001 .
+  --- Current CP4 ngIRCd PingTimeout/PongTimeout (seconds).
+  eq DefaultServerIdle = 120.0 .
+  eq DefaultServerPongWait = 120.0 .
+  op withCp4Delay : IrcSessionTable Float -> IrcSessionTable .
+  eq withCp4Delay(sessionEndpoint(E:Address, (AS:AttributeSet, wireDelay: D:Float)), N:Float)
+    = sessionEndpoint(E:Address, (AS:AttributeSet, wireDelay: N:Float)) .
+
+  --- IRC user model bindings.
+  eq MAModelMap = (("cp4-irc-irc-casualchat" |-> cp4-irc-irc-casualchat-ma-v2)) .
+
+  --- Network delays and links.
+  op net1Up : -> AttributeSet .
+  eq net1Up = (oneWayDelay: 0.03, dropP: 0.0, canDrop: false) .
+  op net1Down : -> AttributeSet .
+  eq net1Down = (oneWayDelay: 0.03, dropP: 0.0, canDrop: false) .
+  op net2Up : -> AttributeSet .
+  eq net2Up = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net2Down : -> AttributeSet .
+  eq net2Down = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net3Up : -> AttributeSet .
+  eq net3Up = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net3Down : -> AttributeSet .
+  eq net3Down = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net4Up : -> AttributeSet .
+  eq net4Up = (oneWayDelay: 0.0, dropP: 0.0, canDrop: false) .
+  op net4Down : -> AttributeSet .
+  eq net4Down = (oneWayDelay: 0.0, dropP: 0.0, canDrop: false) .
+  eq LinkData =
+    aaa(client1PrimaryClientAddr, IXP-DEFAULT-ADDR, net1Up)
+    aaa(IXP-DEFAULT-ADDR, client1PrimaryClientAddr, net1Down)
+    aaa(client2PrimaryClientAddr, IXP-DEFAULT-ADDR, net1Up)
+    aaa(IXP-DEFAULT-ADDR, client2PrimaryClientAddr, net1Down)
+    aaa(client1PrimaryServerAddr, IXP-DEFAULT-ADDR, net2Up)
+    aaa(IXP-DEFAULT-ADDR, client1PrimaryServerAddr, net2Down)
+    aaa(client2PrimaryServerAddr, IXP-DEFAULT-ADDR, net2Up)
+    aaa(IXP-DEFAULT-ADDR, client2PrimaryServerAddr, net2Down) .
+
+  --- client1Primary: obfs4 HCS, "alice1" <-> "irc_server_1".
+  ops client1PrimaryClientAddr client1PrimaryServerAddr : -> Address .
+  op client1PrimaryObfs4ClientActor : -> Actor .
+  op client1PrimaryObfs4ServerActor : -> Actor .
+  eq client1PrimaryObfs4ClientActor = makeObfs4Node(client1PrimaryClientAddr, client1PrimaryLeftEp, client1PrimaryServerAddr) .
+  eq client1PrimaryObfs4ServerActor = makeObfs4Node(client1PrimaryServerAddr, client1PrimaryRightEp, client1PrimaryClientAddr) .
+
+  --- client2Primary: obfs4 HCS, "alice2" <-> "irc_server_1".
+  ops client2PrimaryClientAddr client2PrimaryServerAddr : -> Address .
+  op client2PrimaryObfs4ClientActor : -> Actor .
+  op client2PrimaryObfs4ServerActor : -> Actor .
+  eq client2PrimaryObfs4ClientActor = makeObfs4Node(client2PrimaryClientAddr, client2PrimaryLeftEp, client2PrimaryServerAddr) .
+  eq client2PrimaryObfs4ServerActor = makeObfs4Node(client2PrimaryServerAddr, client2PrimaryRightEp, client2PrimaryClientAddr) .
+
+  --- IRC workload for "alice1", profile "irc_casualchat" from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/obfs_isolated-9459991d754e4f539055d93aab0cc145/user_models/irc/irc_casualchat.json".
+  op ircClient1WorkloadActor : -> Actor .
+  eq ircClient1WorkloadActor = mkIrcUMV2Actor(ircUser1Addr, "cp4-irc-irc-casualchat", ircClient1Addr) .
+
+  --- IRC client "alice1" on "client_net_1"; primary "irc_server_1" via obfs4.
+  op ircClient1Actor : -> Actor .
+  eq ircClient1Actor = withIrcSessions(mkIrcClient-cp4(ircClient1Addr, (client1PrimaryLeftEp), "alice1", (makeIrcChannelName("#chat"))), mkIrcHcsSessionEndpoint(client1PrimaryLeftEp, ircClient1Addr, client1PrimaryRightEp, true, ircClient1Addr, client1PrimaryClientAddr)) .
+
+  --- IRC workload for "alice2", profile "irc_casualchat" from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/obfs_isolated-9459991d754e4f539055d93aab0cc145/user_models/irc/irc_casualchat.json".
+  op ircClient2WorkloadActor : -> Actor .
+  eq ircClient2WorkloadActor = mkIrcUMV2Actor(ircUser2Addr, "cp4-irc-irc-casualchat", ircClient2Addr) .
+
+  --- IRC client "alice2" on "client_net_1"; primary "irc_server_1" via obfs4.
+  op ircClient2Actor : -> Actor .
+  eq ircClient2Actor = withIrcSessions(mkIrcClient-cp4(ircClient2Addr, (client2PrimaryLeftEp), "alice2", (makeIrcChannelName("#chat"))), mkIrcHcsSessionEndpoint(client2PrimaryLeftEp, ircClient2Addr, client2PrimaryRightEp, true, ircClient2Addr, client2PrimaryClientAddr)) .
+
+  --- IRC server "irc_server_1" on "server_net".
+  op ircServer1Actor : -> Actor .
+  eq ircServer1Actor = withIrcSessions(setAttrs(mkIrcServer(ircServer1Addr), (peerServers: (nil), remoteChannelMap: emptyNameClientsMap)), mkIrcHcsSessionEndpoint(client1PrimaryRightEp, ircServer1Addr, client1PrimaryLeftEp, false, ircClient1Addr, client1PrimaryServerAddr) mkIrcHcsSessionEndpoint(client2PrimaryRightEp, ircServer1Addr, client2PrimaryLeftEp, false, ircClient2Addr, client2PrimaryServerAddr)) .
+
+  --- Shared network transport.
+  op networkTransportActor : -> Actor .
+  eq networkTransportActor = makeTransportActor(transportAddr, nullAddr, nullAddr, dnsAddr, 'channel . 'cp4 . root) .
+
+  --- Network traffic observer.
+  op networkObserverActor : -> Actor .
+**** cp3 >> cp4  
+  eq networkObserverActor = mkAdversaryCp4(observerAddr) .
+
+  --- Local authoritative DNS server for transport setup.
+  op authoritativeDnsServerActor : -> Actor .
+  eq authoritativeDnsServerActor = < dnsAddr : Nameserver | db: (< 'cp4 . root, soa, 360000.0, soaData(360000.0) > < 'channel . 'cp4 . root, a, 360000.0, dnsAddr >), queue: nilQueue, forwardonly: nullAddr, queriesFwd: nilTAQL > .
+
+  --- Initial state.
+  op initState : Nat -> Config .
+  eq initState(seed:Nat) =
+    rCtr(seed:Nat)
+    mkIrcMonitor(ircMonitorAddr)
+    ircClient1WorkloadActor
+    ircClient1Actor
+    ircClient2WorkloadActor
+    ircClient2Actor
+    ircServer1Actor
+    networkTransportActor
+    networkObserverActor
+    authoritativeDnsServerActor
+    client1PrimaryObfs4ClientActor
+    client1PrimaryObfs4ServerActor
+    client2PrimaryObfs4ClientActor
+    client2PrimaryObfs4ServerActor
+
+    --- Startup and workload events.
+    [85.998, (to ircUser1Addr from ircUser1Addr : burstDelayTO), 0]
+    [1.0, (to ircClient1Addr from ircClient1Addr : ClientStartConnect), 0]
+    [85.998, (to ircUser2Addr from ircUser2Addr : burstDelayTO), 0]
+    [1.0, (to ircClient2Addr from ircClient2Addr : ClientStartConnect), 0]
+  .
+
+  --- Run timing (absolute simulation seconds).
+  --- Workload start: 85.998; conversation duration: 3600.0.
+  --- cp4Limit = workload start + conversation duration.
+  --- Use a distinct name: the DNS library already defines limit.
+  op cp4Limit : -> Float .
+  eq cp4Limit = 3685.998 .
+  op initConfig : -> Config .
+  eq initConfig = run({0.0 | nil} initState(0), cp4Limit) .
+endm
+eof
+set print attribute off .
+rew initConfig .
+q
+eof
