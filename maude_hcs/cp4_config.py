@@ -105,6 +105,7 @@ class Cp4Config:
     clients: tuple[ClientConfig, ...]
     user_models_dir: Path
     source_path: Path | None
+    mapping: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def one_way_delay(self, source_network: str, destination_network: str) -> float:
         """Delay through the source upstream and destination downstream routers."""
@@ -176,13 +177,20 @@ def _integer(value: Any, location: str, *, positive: bool = False) -> int:
 
 
 def _channel(value: Any, location: str) -> ChannelConfig:
-    data = _mapping(value, location)
+    data = {"type": value} if isinstance(value, str) else _mapping(value, location)
     _keys(data, {"type", "config"}, location)
     name = _string(data.get("type"), f"{location}.type")
     name = CHANNEL_ALIASES.get(name, name)
     if name not in CHANNELS:
         raise Cp4ConfigError(f"{location}.type: unsupported channel {name!r}")
     parameters = dict(_mapping(data.get("config") or {}, f"{location}.config"))
+    if name == "skyhook" and "fetch_uuid" in parameters:
+        fetch_uuid = parameters.pop("fetch_uuid")
+        if ("initial_fetch_uuid" in parameters
+                and parameters["initial_fetch_uuid"] != fetch_uuid):
+            raise Cp4ConfigError(
+                f"{location}.config: conflicting fetch_uuid and initial_fetch_uuid")
+        parameters["initial_fetch_uuid"] = fetch_uuid
     _keys(parameters, CHANNEL_PARAMETERS[name], f"{location}.config")
     for key in MODEL_PARAMETERS | {"tls_name", "upgrade_path", "fetch_bucket", "post_bucket",
                                   "initial_fetch_uuid", "post_uuid", "username", "hashtag_send", "hashtag_recv"}:
@@ -200,6 +208,51 @@ def _channel(value: Any, location: str) -> ChannelConfig:
         if key in parameters:
             _integer(parameters[key], f"{location}.config.{key}", positive=True)
     return ChannelConfig(name, parameters)
+
+
+def _configured_channel(item: Mapping[str, Any], location: str, *,
+                        client_connection: bool = False) -> ChannelConfig:
+    """Normalize both nested channel objects and the archived testbed layout."""
+    raw = item.get("channel")
+    channel = {"type": raw} if isinstance(raw, str) else dict(
+        _mapping(raw, f"{location}.channel"))
+    _keys(channel, {"type", "config"}, f"{location}.channel")
+    nested = channel.get("config")
+    parameters = dict(_mapping({} if nested is None else nested,
+                               f"{location}.channel.config"))
+
+    def merge(values: Mapping[str, Any], source: str) -> None:
+        for key, value in values.items():
+            if key in parameters and parameters[key] != value:
+                raise Cp4ConfigError(f"{source}.{key}: conflicting channel parameter {key!r}")
+            parameters[key] = value
+
+    if "config" in item:
+        sibling = item["config"]
+        merge(_mapping({} if sibling is None else sibling, f"{location}.config"),
+              f"{location}.config")
+    if client_connection and "vars" in item:
+        variables = _mapping(item["vars"], f"{location}.vars")
+        _keys(variables, {"client", "server"}, f"{location}.vars")
+        for role, raw_parameters in variables.items():
+            path = f"{location}.vars.{role}"
+            values = dict(_mapping(raw_parameters, path))
+            if role == "server":
+                # Only profile overrides have a server-specific counterpart in
+                # ChannelConfig. Other fields must not silently affect both ends.
+                _keys(values, {"user_model"}, path)
+            if "user_model" in values:
+                model = values.pop("user_model")
+                key = f"user_model_{role}"
+                if role == "client" and "user_model" in parameters:
+                    if parameters["user_model"] != model:
+                        raise Cp4ConfigError(f"{path}.user_model: conflicting client user model")
+                if key in values and values[key] != model:
+                    raise Cp4ConfigError(f"{path}: conflicting user_model and {key}")
+                values[key] = model
+            merge(values, path)
+    channel["config"] = parameters
+    return _channel(channel, f"{location}.channel")
 
 
 def _profiles(value: Any, quantity: int, location: str) -> list[str]:
@@ -233,13 +286,21 @@ def parse_cp4_config(
     data = _mapping(value, "configuration")
     _keys(data, {"env", "conversation_duration", "max_start_delay", "one_way_availability",
                  "analysis_window_size", "input_seed", "network", "irc_servers", "deployment", "nodes",
-                 "tgen", "adversary"}, "configuration")
+                 "tgen", "adversary", "mapping"}, "configuration")
     for section in ("tgen", "adversary"):
         if _mapping(data.get(section) or {}, section):
             raise Cp4ConfigError(f"nonempty {section} is not supported by the CP4 generator")
     source = Path(source_path).resolve() if source_path is not None else None
     models = (Path(user_models_dir).resolve() if user_models_dir is not None
               else (source.parent if source else Path.cwd()) / "user_models")
+    mapping = {}
+    for name, raw in _mapping(data.get("mapping", {}), "mapping").items():
+        location = f"mapping.{name}"
+        _string(name, "mapping key")
+        item = _mapping(raw, location)
+        _keys(item, {"placement"}, location)
+        mapping[name] = {"placement": _integer(
+            item.get("placement"), f"{location}.placement", positive=True)}
     networks: dict[str, NetworkConfig] = {}
     for name, raw in _mapping(data.get("network"), "network").items():
         location = f"network.{name}"
@@ -291,7 +352,7 @@ def parse_cp4_config(
     for index, raw in enumerate(topology):
         location = f"irc_servers.topology[{index}]"
         item = _mapping(raw, location)
-        _keys(item, {"server_a", "server_b", "channel"}, location)
+        _keys(item, {"server_a", "server_b", "channel", "config"}, location)
         a, b = item.get("server_a"), item.get("server_b")
         for key, name in (("server_a", a), ("server_b", b)):
             _string(name, f"{location}.{key}")
@@ -302,7 +363,7 @@ def parse_cp4_config(
         old, new = components[b], components[a]
         components = {name: new if component == old else component
                       for name, component in components.items()}
-        links.append(ServerLink(a, b, _channel(item.get("channel"), f"{location}.channel")))
+        links.append(ServerLink(a, b, _configured_channel(item, location)))
 
     clients = []
     for node_type, raw in _mapping(data.get("nodes"), "nodes").items():
@@ -317,14 +378,14 @@ def parse_cp4_config(
                 continue
             path = f"{location}.channel_config.{role}"
             connection = _mapping(connection_data.get(role), path)
-            _keys(connection, {"server", "direction", "channel"}, path)
+            _keys(connection, {"server", "direction", "channel", "config", "vars"}, path)
             server = _string(connection.get("server"), f"{path}.server")
             if server not in servers:
                 raise Cp4ConfigError(f"{path}: unknown server {server!r}")
             direction = connection.get("direction", "bidirectional")
             if direction != "bidirectional":
                 raise Cp4ConfigError(f"{path}.direction must be bidirectional for IRC")
-            channel = _channel(connection.get("channel"), f"{path}.channel")
+            channel = _configured_channel(connection, path, client_connection=True)
             if channel.type != "direct" and channel.type not in servers[server].client_channels:
                 raise Cp4ConfigError(f"{path}: server {server!r} has no {channel.type!r} client channel")
             connections[role] = ClientConnection(server, direction, channel)
@@ -355,7 +416,7 @@ def parse_cp4_config(
         analysis_window_size=_number(data.get("analysis_window_size", 300), "analysis_window_size", positive=True),
         input_seed=input_seed,
         networks=networks, servers=servers, links=tuple(links), clients=tuple(clients),
-        user_models_dir=models, source_path=source,
+        user_models_dir=models, source_path=source, mapping=mapping,
     )
     if check_assets:
         missing = [str(path) for path in result.required_profiles() if not path.is_file()]

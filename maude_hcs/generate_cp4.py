@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import csv
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -26,6 +27,7 @@ import re
 from typing import Any
 
 from .cp4_config import Cp4Config, Cp4ConfigError, load_cp4_config
+from .cp4_archive import ArchiveInputs, load_archive
 from .cp4_channels import ChannelEmission, emit_channel
 from .convert_markov_json_to_maude_v1 import JsonToMaudeParser
 from .convert_markov_json_to_maude_v2 import MarkovJsonToMaudeConverter
@@ -85,8 +87,9 @@ class ActorDefinition:
 
 
 class ModelLibrary:
-    def __init__(self, config: Cp4Config):
+    def __init__(self, config: Cp4Config, archive: ArchiveInputs | None = None):
         self.config = config
+        self.archive = archive
         self.models: dict[tuple[str, Path], tuple[str, str, str]] = {}
         self.files: dict[str, str] = {}
         self.irc_map: dict[str, str] = {}
@@ -95,9 +98,18 @@ class ModelLibrary:
 
     def add(self, kind: str, filename: str) -> tuple[str, str, str]:
         path = self.config.profile_path(kind, filename).resolve()
+        if self.archive:
+            path = self.archive.profile_path(kind, filename, path)
+        if not path.is_file():
+            raise Cp4ConfigError(f"missing {kind} user model: {path}; supply --user-models-dir")
         key = kind, path
         if key not in self.models:
             data = json.loads(path.read_text())
+            if not isinstance(data, dict):
+                raise Cp4ConfigError(
+                    f"{path}: expected a user model object; archived *_actions.json "
+                    "schedules are not Markov profiles. Supply the original profiles "
+                    "with --user-models-dir.")
             # Maude treats underscores as argument slots. Use safe, readable
             # identifiers while keeping distinct paths/case variants separate.
             label = re.sub(r"[^A-Za-z0-9]+", "-", path.stem).strip("-").lower() or "model"
@@ -152,7 +164,8 @@ class ModelLibrary:
             self.files[normalized] = json.dumps(data, indent=2) + "\n"
             self.models[key] = target, module, op
             self.catalog[op] = dict(kind=kind, source=str(path), generated_file=target,
-                                   normalized_json=normalized, module=module, operator=op)
+                                   normalized_json=normalized, module=module, operator=op,
+                                   source_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
             if kind == "irc":
                 self.catalog[op]["key"] = stem
         return self.models[key]
@@ -168,7 +181,7 @@ class ModelLibrary:
 
 
 def _csv_workload(path: Path) -> tuple[list[str], list[tuple[float, str, str]]]:
-    with path.open(newline="") as source:
+    with path.open(newline="", encoding="utf-8") as source:
         rows = csv.reader(source)
         rooms = next(rows, [])
         if not rooms or any(not room.startswith("#") for room in rooms):
@@ -180,8 +193,11 @@ def _csv_workload(path: Path) -> tuple[list[str], list[tuple[float, str, str]]]:
                 continue
             if len(row) != 3:
                 raise Cp4ConfigError(f"{path}:{line}: expected time,channel,message")
-            time = float(row[0])
-            number(time)
+            try:
+                time = float(row[0])
+                number(time)
+            except ValueError as error:
+                raise Cp4ConfigError(f"{path}:{line}: invalid CSV timestamp {row[0]!r}") from error
             if time < previous or row[1] not in rooms:
                 raise Cp4ConfigError(f"{path}:{line}: unordered time or undeclared channel")
             events.append((time, row[1], row[2]))
@@ -189,7 +205,8 @@ def _csv_workload(path: Path) -> tuple[list[str], list[tuple[float, str, str]]]:
     return rooms, events
 
 
-def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[str]) -> tuple[list[str], list[str], list[ActorDefinition]]:
+def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[str], *,
+             record_tcp_packets: bool = True) -> tuple[list[str], list[str], list[ActorDefinition]]:
     """TCP uses per-router directional netem delays; iodine uses DNS links."""
     endpoints: dict[str, str] = {}
     services = set().union(*(c.shared_services for c in channels)) if channels else set()
@@ -247,7 +264,7 @@ def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[
         ActorDefinition("networkTransportActor",
             "makeTransportActor(transportAddr, nullAddr, nullAddr, dnsAddr, 'channel . 'cp4 . root)",
             "Shared network transport."),
-        ActorDefinition("networkObserverActor", "mkAdversaryCp3(observerAddr, false)",
+        ActorDefinition("networkObserverActor", f"mkAdversaryCp3(observerAddr, {str(record_tcp_packets).lower()})",
             "Network traffic observer."),
         ActorDefinition("authoritativeDnsServerActor",
             "< dnsAddr : Nameserver | db: (< 'cp4 . root, soa, 360000.0, soaData(360000.0) > "
@@ -263,21 +280,33 @@ def generate_experiment(
     user_models_dir: str | Path | None = None, seed: int | None = None,
     run_time: float | None = None, workload_start: float | None = None,
     workload_dir: str | Path | None = None,
+    record_tcp_packets: bool = True,
 ) -> GeneratedExperiment:
-    config = load_cp4_config(yaml_file, user_models_dir=user_models_dir, seed=seed)
+    source = Path(yaml_file).resolve()
+    archive_root = source if source.is_dir() else None
+    if archive_root and workload_dir is not None:
+        raise Cp4ConfigError("archive input already supplies client CSVs; --workload-dir cannot be combined with a bundle")
+    config_source = archive_root / "logs/cp4_config.yml" if archive_root else source
+    # Validate only profiles actually used. CSV replay does not need IRC Markov
+    # models, and archives can resolve profiles from their instance artifacts.
+    config = load_cp4_config(config_source, user_models_dir=user_models_dir, seed=seed,
+                             check_assets=False)
+    archive = load_archive(archive_root, config) if archive_root else None
     out = Path(output_dir).resolve()
-    name = scenario_name or Path(yaml_file).stem
+    name = scenario_name or source.stem
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
         raise Cp4ConfigError("scenario name must start with a letter and contain only letters, digits, _ or -")
-    duration = config.conversation_duration if run_time is None else float(run_time)
+    duration = (archive.duration if archive else config.conversation_duration) if run_time is None else float(run_time)
     if duration <= 0:
         raise Cp4ConfigError("run time must be positive")
     number(duration)
     # A reproducible common input start replaces deployment/container wall time.
-    start = (round(10.0 + random.Random(config.input_seed).uniform(0, config.max_start_delay), 3)
+    start = ((archive.workload_start if archive else
+              round(10.0 + random.Random(config.input_seed).uniform(0, config.max_start_delay), 3))
              if workload_start is None else float(workload_start))
     number(start)
-    library = ModelLibrary(config)
+    library = ModelLibrary(config, archive)
+    workload_files: dict[str, bytes] = {}
     addresses = {"ircMonitorAddr"}
     server_addrs = {server: f"ircServer{i}Addr" for i, server in enumerate(config.servers, 1)}
     addresses.update(server_addrs.values())
@@ -365,13 +394,23 @@ def generate_experiment(
                 conn.channel.config, listener.config if listener else {}, addr,
                 start_webtunnel=ordinal == 0))
         user_model = None
-        if workload_dir:
-            csv_path = Path(workload_dir) / f"{client.name}.csv"
+        workload = None
+        if archive or workload_dir:
+            csv_path = archive.workloads[client.name] if archive else Path(workload_dir) / f"{client.name}.csv"
             rooms, inputs = _csv_workload(csv_path)
+            offset = archive.workload_offsets[client.name] if archive else 0.0
+            emitted = 0
             for time, room, payload in inputs:
-                if time <= duration:
-                    events.append(f"[{number(start + time)}, (to {addr} : "
+                if offset + time <= duration:
+                    events.append(f"[{number(start + offset + time)}, (to {addr} : "
                         f"PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)})), 0]")
+                    emitted += 1
+            copied_csv = f"workloads/{client.name}.csv"
+            workload_files[copied_csv] = csv_path.read_bytes()
+            workload = dict(source=str(csv_path.resolve()), generated_file=copied_csv,
+                source_sha256=hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+                start_time=start + offset, input_count=len(inputs), scheduled_count=emitted,
+                excluded_count=len(inputs) - emitted)
         else:
             rooms = list(config.profile_rooms(client.profile))
             _, _, op = library.add("irc", client.profile)
@@ -384,16 +423,20 @@ def generate_experiment(
                 f"from {quoted(library.catalog[op]['source'])}."))
             events.append(f"[{number(start)}, (to {um} from {um} : burstDelayTO), 0]")
         room_list = " :: ".join(f"makeIrcChannelName({quoted(room)})" for room in rooms)
-        actor = f"mkIrcClient-cp4({addr}, ({' ; '.join(endpoints)}), {quoted(client.name)}, ({room_list}))"
+        nickname = archive.clients[client.name]["nickname"] if archive else client.name
+        actor = f"mkIrcClient-cp4({addr}, ({' ; '.join(endpoints)}), {quoted(nickname)}, ({room_list}))"
         destinations = ", ".join(
             f"{'primary' if ordinal == 0 else 'backup'} {quoted(conn.server)} via {conn.channel.type}"
             for ordinal, conn in enumerate(client.connections))
         actors.append(ActorDefinition(f"ircClient{client.index}Actor",
             f"withIrcSessions({actor}, {' '.join(sessions[addr])})",
             f"IRC client {quoted(client.name)} on {quoted(client.network)}; {destinations}."))
-        events.append(f"[1.0, (to {addr} from {addr} : ClientStartConnect), 0]")
+        registration = archive.registration_times[client.name] if archive else 1.0
+        events.append(f"[{number(registration)}, (to {addr} from {addr} : ClientStartConnect), 0]")
         client_manifest.append(dict(index=client.index, name=client.name, address=addr, network=client.network,
             node_type=client.node_type, profile=client.profile, user_model=user_model,
+            nickname=nickname, registration_time=registration, workload=workload,
+            archive=archive.clients[client.name] if archive else None,
             channels=rooms, endpoints=endpoints,
             servers=[c.server for c in client.connections]))
     for name_, addr in server_addrs.items():
@@ -409,7 +452,8 @@ def generate_experiment(
         actors.append(ActorDefinition(addr.removesuffix("Addr") + "Actor", actor,
             f"IRC server {quoted(name_)} on {quoted(config.servers[name_].network)}."))
 
-    policy, net_equations, net_actors = _network(config, channels, addresses)
+    policy, net_equations, net_actors = _network(config, channels, addresses,
+                                               record_tcp_packets=record_tcp_packets)
     actors += net_actors
     services = set().union(*(c.shared_services for c in channels)) if channels else set()
     if "s3" in services:
@@ -497,13 +541,15 @@ def generate_experiment(
               "endm", "set print attribute off .", "eof", ""]
     manifest = dict(schema_version=1, source=str(config.source_path), scenario=name, env=config.env,
         input_seed=config.input_seed, conversation_duration=duration, workload_start=start,
-        max_start_delay=config.max_start_delay,
+        max_start_delay=config.max_start_delay, mapping=config.mapping,
+        configured_conversation_duration=config.conversation_duration,
         end_time=start + duration, one_way_availability=config.one_way_availability,
         analysis_window_size=config.analysis_window_size,
         networks={key: asdict(value) for key, value in config.networks.items()},
         servers={key: dict(address=addr, network=config.servers[key].network) for key, addr in server_addrs.items()},
         clients=client_manifest, connections=connections, user_models=library.catalog,
-        workload="csv" if workload_dir else "markov-v2",
+        record_tcp_packets=record_tcp_packets,
+        workload="csv" if archive or workload_dir else "markov-v2",
         assumptions=["Maude stochastic profiles use the configured seed; they are not byte-identical to Python testbed timelines.",
             "Client registration starts at simulation second 1; workload uses a common reproducible start instead of container/minute synchronization.",
             "Transport uses the existing analytical TCP model and iodine DNS fragmentation; no container processes are executed.",
@@ -512,32 +558,59 @@ def generate_experiment(
             "Each IRC connection has independent frontend/session state. Mastodon listeners share backend buffers, HTTP, codec and pacing actors unless server_mode is multiple.",
             "one_way_availability and analysis_window_size are retained as analysis metadata.",
             "The architecture YAML does not include the testbed's separate fault actions."])
-    files = {**library.files, "test.maude": "\n".join(lines),
+    if archive:
+        manifest["archive"] = dict(archive.metadata, workload_start_override=workload_start,
+                                   run_time_override=run_time)
+        manifest["assumptions"][1] = (
+            "Client registration and CSV arrivals use archived UTC offsets. IRC/HCS "
+            "readiness and delivery are simulated, not replayed from observed outcomes.")
+        manifest["assumptions"][-1] = (
+            "The archived adversary timeline contains only sleep events; no fault effects are applied.")
+        manifest["assumptions"].append(
+            "HCS traffic uses the supplied Markov profiles, not the archived concrete action schedules.")
+    manifest["assumptions"].append(
+        "TCP packet histories are recorded." if record_tcp_packets else
+        "TCP packet histories are disabled; transport behavior and IRC delivery observations are retained.")
+    files = {**library.files, **workload_files, "test.maude": "\n".join(lines),
              "test-run.maude": f"sload {quoted('test.maude')}\nrew initConfig .\nquit\n",
              "test_manifest.json": json.dumps(manifest, indent=2) + "\n"}
+    if config_source.name in files:
+        raise Cp4ConfigError(f"configuration filename {config_source.name!r} conflicts with a generated file")
+    # Preserve comments and formatting; CLI overrides remain in the manifest.
+    # The default output and the test harness may already contain the source.
+    if (out / config_source.name).resolve() != config_source.resolve():
+        files[config_source.name] = config_source.read_bytes()
     # Build/validate everything before writing any experiment files.
-    for relative, text in files.items():
+    for relative, content in files.items():
         path = out / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    return GeneratedExperiment(out / f"test.maude", out / f"test-run.maude", out / f"test_manifest.json")
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+    return GeneratedExperiment(out / "test.maude", out / "test-run.maude", out / "test_manifest.json")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("yaml_file", help="CP4 reference-architecture YAML")
-    parser.add_argument("--outDir", "--out-dir", dest="outDir", help="Output directory (default: beside YAML)")
+    parser.add_argument("yaml_file", help="CP4 reference-architecture YAML or archived experiment directory")
+    parser.add_argument("--outDir", "--out-dir", dest="outDir", help="Output directory (default: beside YAML, or bundle/maude)")
     parser.add_argument("--scenarioName", "--scenario-name", dest="scenarioName")
     parser.add_argument("--user-models-dir", help="Override user_models beside the YAML")
     parser.add_argument("--seed", type=int, help="Override input_seed")
-    parser.add_argument("--runTime", "--run-time", dest="runTime", type=float, help="Conversation duration in seconds")
+    parser.add_argument("--runTime", "--run-time", dest="runTime", type=float, help="Duration after workload start (archive default: through recorded run end)")
     parser.add_argument("--workload-start", type=float, help="Absolute simulation time for workload input")
     parser.add_argument("--workload-dir", help="Testbed-format CSVs named alice1.csv, alice2.csv, etc.")
+    parser.add_argument("--record-tcp-packets", action=argparse.BooleanOptionalAction, default=True,
+                        help="Retain TCP packet histories for passive analysis (default: enabled; increases time and memory)")
 
 
 def generate(args: argparse.Namespace) -> GeneratedExperiment:
-    return generate_experiment(args.yaml_file, args.outDir or Path(args.yaml_file).resolve().parent,
+    source = Path(args.yaml_file).resolve()
+    default_output = source / "maude" if source.is_dir() else source.parent
+    return generate_experiment(args.yaml_file, args.outDir or default_output,
         scenario_name=args.scenarioName, user_models_dir=args.user_models_dir, seed=args.seed,
-        run_time=args.runTime, workload_start=args.workload_start, workload_dir=args.workload_dir)
+        run_time=args.runTime, workload_start=args.workload_start, workload_dir=args.workload_dir,
+        record_tcp_packets=getattr(args, "record_tcp_packets", True))
 
 
 def main() -> None:
