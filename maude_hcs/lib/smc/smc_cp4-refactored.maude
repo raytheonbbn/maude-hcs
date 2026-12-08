@@ -29,7 +29,9 @@
 --- MAUDE_HCS: end
 
 sload smc-baseline-shared
+sload ../common/maude/flowMap
 sload ../common/maude/visibility-cp4 
+sload flow-features-cp4
 sload visibility-plain 
 
 *** query/response/nm
@@ -41,8 +43,10 @@ sload ../irc/common/_aux
 
 mod SMC_CP4 is
   inc SMC-BASELINE-SHARED .
+  inc FLOW-MAP .
   inc VISIBILITY .
   inc VISIBILITY-CP4 .
+  inc FLOW-FEATURES-CP4 .
   inc MSG .
   inc IODINE_SORTS .
   inc IRC_MONITOR .
@@ -580,6 +584,24 @@ mod SMC_CP4 is
   op getClientAvailability : Actor Actor Address Float Float -> Float .
   eq getClientAvailability (< ADDR : IrcMonitor | msgSent: sentMTL, msgRcvd: rcvdMTL, attrs >, < ADDR' : IrcServer | channelMap: cMap, attrs' >, ircAddr, Tstart, Tend) =
     individualClientAvailability (ircAddr, getChannels(cMap, ircAddr), filterWindow(sentMTL, Tstart, Tend), filterWindow(rcvdMTL, Tstart, Tend)) .
+
+  -------------------------------------------------------------------------------------------------
+  --- Flow Vectors 
+  -------------------------------------------------------------------------------------------------
+
+  var Flows : FlowMap .
+  var ChannelLabel : String .
+
+  --- Compute HCS flow information from an adversary's collected TCP flow map.
+  --- Arguments:
+  ---   Adversary actor: tcp: must contain a normalized FlowMap.
+  ---   vp: observation vantage point.
+  ---   ChannelLabel: exact scenario-defined label, e.g. "hcs_sky".
+  ---   Tstart, Tend: analysis window bounds in seconds, [Tstart, Tend).
+  --- Returns aggregate statistics and per-flow feature samples.
+  op getHCSFlowVector : Actor NetId String Float Float -> ChannelWindowResult .
+  eq getHCSFlowVector (< ADDR : Adversary | tcp: Flows, attrs >, vp, ChannelLabel, Tstart, Tend) =
+    getHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) .
 
   -------------------------------------------------------------------------------------------------
   --- Confidentiality 
