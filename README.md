@@ -148,6 +148,10 @@ HCS Configurations can be directly passed in json using HCS configuration parame
 or using a Shadow experiment configuration file, or using a YML configuration file. 
 Each of these is described next. 
 
+For CP4 reference-architecture YAML, use `maude-hcs generate-cp4`. See
+[CP4 generation](docs/cp4-generation.md) for IRC server-to-server HCS links,
+primary/backup clients, and imported testbed CSV workloads.
+
 ### Using HCS json Configuration 
 Pass a maude-hcs json configuration file as follows,
 
