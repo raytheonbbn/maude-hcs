@@ -211,6 +211,15 @@ and destination endpoint addresses around existing IRC bytes, session-control
 messages, or packed batches. Those addresses keep connections separate when
 they share a Mastodon topic; the wrapper does not replace `IrcMsg`.
 
+Client sessions and server links both use the shared IRC translation and monitor
+logging rules. Each session's `SessionWire` retains its connection generation
+around one encoded IRC message, so delayed traffic from an earlier connection is
+still rejected. Server input waits for the registration gate before decoding and
+logging; expired or superseded input is discarded. Monitor records use endpoint
+and IRC actor addresses, with one send/receive record per translated chat message
+at each hop. Custom configurations must include an `IrcMonitor` actor, as generated
+scenarios already do. `set print attribute off` suppresses console tracing only.
+
 For imported input schedules, provide `--workload-dir` with one CSV per client,
 named `alice1.csv`, `alice2.csv`, and so on. The first row lists the channels to
 join; subsequent rows contain relative time in seconds, channel, and payload:
