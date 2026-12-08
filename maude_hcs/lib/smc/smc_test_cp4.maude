@@ -35,8 +35,8 @@ sload ../common/maude/user-action-actor.maude
 sload ../tgen/maude/dnsTgen-actor.maude
 sload ../tgen/maude/masTGen.maude
 sload ../common/maude/router
-sload ../common/maude/adversary-cp3
-sload ../common/maude/adversary-observer
+sload ../common/maude/adversary-cp4
+---sload ../common/maude/adversary-observer
 sload ../app/maude/probabilistic
 sload ../../deps/dns_formalization/Maude/test/probabilistic-model/test_helpers
 sload ../irc/irc_monitor.maude 
@@ -44,7 +44,9 @@ sload ../irc/common/irc_name
 sload ../irc/common/_aux
 sload smc-baseline-shared
 
-sload flow-features-cp4-test
+sload ../common/maude/flowMap.maude
+sload ../common/maude/visibility-cp4.maude
+sload flow-features-cp4
 
 mod HCS_TEST is
   inc DNS .
@@ -56,14 +58,16 @@ mod HCS_TEST is
   inc IODINE_DNS . --- + TEST-HELPERS .
   inc CP2_APP .
   inc ROUTER .
-  inc ADVERSARY-CP3-DATA .
-  inc ADVERSARY-CP3 .
-  inc ADVERSARY-OBSERVER .
+---  inc ADVERSARY-CP3-DATA .
+  inc ADVERSARY-CP4 .
+---  inc ADVERSARY-OBSERVER .
   inc IRC_MONITOR .
   inc IRC_NAMES .
   inc IRC_NODE .
   inc SMC-BASELINE-SHARED .
-  inc FLOW-FEATURES-CP4-TEST .
+  inc FLOW-MAP .
+  inc VISIBILITY-CP4 .
+  inc FLOW-FEATURES-CP4 .
 
   ops ircaAddr ifaceACAddr ifaceASAddr ircbAddr ifaceBCAddr ifaceBSAddr ircSrvAddr ircMonitorAddr : -> Address . 
 
@@ -167,6 +171,21 @@ messageTimestamp(3.5138341911122971e+1, ifaceCCAddr, irccAddr, 666, makeIrcChann
   eq myIrcSrv2 = 
 < ircSrvAddr : IrcServer | thisAddr: ircSrvAddr, channelMap: ((makeIrcChannelName("ab") ~> makeIrcUserName(ircaAddr) : makeIrcUserName(ircbAddr)) : makeIrcChannelName("ac") ~> makeIrcUserName(ircaAddr) : makeIrcUserName(irccAddr)), clientTimestampMap: emptyClientTimestampMap, clientAddressMap: emptyClientAddressMap > .
 
+ops mcAd msAd : -> Address .
+
+op test-advAttrs : ->  AttributeSet .
+eq test-advAttrs =
+  tcp: (fid(mcAd, msAd, 1) ~> [tp( 5.0999999999999996, 5.1099999999999994, 5.1099999999999994, true, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 1500) :; tp( 5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 52) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp( 5.1400242239999985, 5.150024224, 5.150024224, false, 1500) :; tp( 5.1400484479999982, 5.1500484479999997, 5.1500484479999997, false, 1500) :; tp(5.1400726719999978, 5.1500726719999994, 5.1500726719999994, false, 1500) :; tp(5.1400968959999975, 5.150096896, 5.150096896, false, 1494) :; tp(5.2100242240000005, 5.2300484480000007, 5.2300484480000007, false, 52) :; tp( 5.2100726720000008, 5.2300968960000009, 5.2300968960000009, false, 52) :; tp(5.210121120000001, 5.2301453440000003, 5.2301453440000003, false, 52) :; tp(5.2501453440000008, 5.2701695680000009, 5.2701695680000009, false, 52), tp(5.1299999999999999, 5.1900242240000001, 5.1900242240000001, true, 52) :; tp( 5.1300484480000001, 5.1900726720000003, 5.1900726720000003, false, 52) :; tp(5.1700726719999999, 5.2300968960000001, 5.2300968960000001, false, 52) :; tp(5.2000000000000002, 5.21, 5.21, false, 1500) :; tp(5.2000242239999999, 5.2100242240000005, 5.2100242240000005, false, 1500) :; tp(5.2000484479999995, 5.2100484480000002, 5.2100484480000002, false, 1500) :; tp( 5.2000726719999992, 5.2100726719999999, 5.2100726719999999, false, 1500) :; tp(5.2000968959999989, 5.2100968960000005, 5.2100968960000005, false, 1500) :; tp(5.2001211199999986, 5.2101211200000002, 5.2101211200000002, false, 1500) :; tp( 5.2001453439999983, 5.2101453439999998, 5.2101453439999998, false, 1129)])
+.
+
+op advAd : -> Address .
+op test-advAct : -> Actor .
+eq test-advAct = < advAd : Adversary | test-advAttrs > .
+
+var Cnx : Nat .
+
+eq isChannelFlow("hcs_sky", fid(mcAd, msAd, Cnx)) = true .
+
 endm
 
 sload smc_cp4-refactored
@@ -180,6 +199,8 @@ endm
 
 --- flow feature
 --- flow-features-cp4-test.maude
+
+red getHCSFlowVector (test-advAct, ixpN, "hcs_sky", 0.0, 11.0) .
 
 --- latency distribution
 red getSentMsgNum(myMon) == 6 .
