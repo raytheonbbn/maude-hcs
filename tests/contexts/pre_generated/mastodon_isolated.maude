@@ -1,0 +1,213 @@
+--- Generated CP4 experiment. Source parameters and mappings are in the manifest.
+set show advisories off .
+set print attribute off .
+
+--- Protocol libraries and user models.
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/irc/irc_prob-v2.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/common/maude/irc-action-actor-v2.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/irc/irc-session-interface.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/irc/irc-link-interface.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/network/net_prob.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/deps/dns_formalization/Maude/dns/probabilistic-model/dns.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/raceboatMastodon/maude/enc-dec-actor.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/mastodon/maude/probabilistic/mastodon.maude"
+sload "/Users/lwest/Documents/pwnd2/maude-hcs/maude_hcs/lib/common/maude/user-action-actor.maude"
+--- mastodon user model from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/client_mastodon_bidi.json".
+sload "models/cp4-mastodon-client-mastodon-bidi.maude"
+--- mastodon user model from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/server_mastodon_bidi.json".
+sload "models/cp4-mastodon-server-mastodon-bidi.maude"
+--- irc user model from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/irc/irc_casualchat.json".
+sload "models/cp4-irc-irc-casualchat.maude"
+
+--- Endpoint addresses.
+mod CP4-ADDRESSES is
+  inc ADDRESS .
+  ops client1PrimaryClientCmAddr client1PrimaryClientCodecAddr client1PrimaryClientHttpAddr client1PrimaryClientUmAddr client1PrimaryLeftEp client1PrimaryRightEp client2PrimaryClientCmAddr client2PrimaryClientCodecAddr client2PrimaryClientHttpAddr client2PrimaryClientUmAddr client2PrimaryLeftEp client2PrimaryRightEp dnsAddr ircClient1Addr ircClient2Addr ircMonitorAddr ircServer1Addr ircServer1ServerCmAddr ircServer1ServerCodecAddr ircServer1ServerHttpAddr ircServer1ServerUmAddr ircUser1Addr ircUser2Addr masSrvAddr observerAddr transportAddr : -> Address .
+endm
+
+--- Network transport policy.
+mod CP4-NETWORK-POLICY is
+  inc TRANSPORT .
+  inc CP4-ADDRESSES .
+  var CP4CONNECTIONID : Nat .
+  eq transport(client1PrimaryClientHttpAddr, CP4CONNECTIONID) = tcppersist(client1PrimaryClientHttpAddr, CP4CONNECTIONID) .
+  eq transport(ircServer1ServerHttpAddr, CP4CONNECTIONID) = tcppersist(ircServer1ServerHttpAddr, CP4CONNECTIONID) .
+  eq transport(client2PrimaryClientHttpAddr, CP4CONNECTIONID) = tcppersist(client2PrimaryClientHttpAddr, CP4CONNECTIONID) .
+  eq transport(masSrvAddr, CP4CONNECTIONID) = tcppersist(masSrvAddr, CP4CONNECTIONID) .
+endm
+
+mod HCS_TEST is
+  inc IRC-V2 .
+  inc IRC-USER-ACTION-ACTOR-V2 .
+  inc IRC-SESSION-INTERFACE .
+  inc IRC-LINK-INTERFACE .
+  inc CP4-NETWORK-POLICY .
+  inc NETWORK_CONNECTION .
+  inc DNS .
+  inc ENC-DEC .
+  inc CONTENT-MANAGER-BIDIR .
+  inc MASTODON .
+  inc USER-ACTION-ACTOR .
+  inc CP4-MASTODON-CLIENT-MASTODON-BIDI-MAMODEL .
+  inc CP4-MASTODON-SERVER-MASTODON-BIDI-MAMODEL .
+  inc CP4-IRC-IRC-CASUALCHAT-MAMODEL-V2 .
+
+  --- Timing and protocol parameters.
+  eq noiseMin(msg:Msg) = 0.0 .
+  eq noiseMax(msg:Msg) = 0.00001 .
+  --- Current CP4 ngIRCd PingTimeout/PongTimeout (seconds).
+  eq DefaultServerIdle = 120.0 .
+  eq DefaultServerPongWait = 120.0 .
+  op withCp4Delay : IrcSessionTable Float -> IrcSessionTable .
+  eq withCp4Delay(sessionEndpoint(E:Address, (AS:AttributeSet, wireDelay: D:Float)), N:Float)
+    = sessionEndpoint(E:Address, (AS:AttributeSet, wireDelay: N:Float)) .
+
+  --- IRC user model bindings.
+  eq MAModelMap = (("cp4-irc-irc-casualchat" |-> cp4-irc-irc-casualchat-ma-v2)) .
+
+  --- Network delays and links.
+  op net1Up : -> AttributeSet .
+  eq net1Up = (oneWayDelay: 0.03, dropP: 0.0, canDrop: false) .
+  op net1Down : -> AttributeSet .
+  eq net1Down = (oneWayDelay: 0.03, dropP: 0.0, canDrop: false) .
+  op net2Up : -> AttributeSet .
+  eq net2Up = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net2Down : -> AttributeSet .
+  eq net2Down = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net3Up : -> AttributeSet .
+  eq net3Up = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net3Down : -> AttributeSet .
+  eq net3Down = (oneWayDelay: 0.005, dropP: 0.0, canDrop: false) .
+  op net4Up : -> AttributeSet .
+  eq net4Up = (oneWayDelay: 0.0, dropP: 0.0, canDrop: false) .
+  op net4Down : -> AttributeSet .
+  eq net4Down = (oneWayDelay: 0.0, dropP: 0.0, canDrop: false) .
+  eq LinkData =
+    aaa(client1PrimaryClientHttpAddr, IXP-DEFAULT-ADDR, net1Up)
+    aaa(IXP-DEFAULT-ADDR, client1PrimaryClientHttpAddr, net1Down)
+    aaa(client2PrimaryClientHttpAddr, IXP-DEFAULT-ADDR, net1Up)
+    aaa(IXP-DEFAULT-ADDR, client2PrimaryClientHttpAddr, net1Down)
+    aaa(ircServer1ServerHttpAddr, IXP-DEFAULT-ADDR, net2Up)
+    aaa(IXP-DEFAULT-ADDR, ircServer1ServerHttpAddr, net2Down)
+    aaa(masSrvAddr, IXP-DEFAULT-ADDR, net4Up)
+    aaa(IXP-DEFAULT-ADDR, masSrvAddr, net4Down) .
+
+  --- client1Primary: mastodon HCS, "alice1" <-> "irc_server_1".
+  --- Client user model "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/client_mastodon_bidi.json" -> client1PrimaryMastodonClientUserModelActor.
+  --- Server user model "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/server_mastodon_bidi.json" -> ircServer1MastodonServerUserModelActor.
+  ops client1PrimaryClientCmAddr client1PrimaryClientHttpAddr client1PrimaryClientCodecAddr client1PrimaryClientUmAddr ircServer1ServerCmAddr ircServer1ServerHttpAddr ircServer1ServerCodecAddr ircServer1ServerUmAddr : -> Address .
+  op client1PrimaryMastodonClientContentManagerActor : -> Actor .
+  op client1PrimaryMastodonClientHttpAdapterActor : -> Actor .
+  op client1PrimaryMastodonClientCodecActor : -> Actor .
+  op client1PrimaryMastodonClientUserModelActor : -> Actor .
+  op ircServer1MastodonServerContentManagerActor : -> Actor .
+  op ircServer1MastodonServerHttpAdapterActor : -> Actor .
+  op ircServer1MastodonServerCodecActor : -> Actor .
+  op ircServer1MastodonServerUserModelActor : -> Actor .
+  eq client1PrimaryMastodonClientContentManagerActor = mkRaceboatClient(client1PrimaryClientCmAddr, client1PrimaryClientCodecAddr, client1PrimaryClientHttpAddr, client1PrimaryLeftEp, "client1_server1", "server1_client1") .
+  eq client1PrimaryMastodonClientHttpAdapterActor = makeMastodonClient(client1PrimaryClientHttpAddr, masSrvAddr, client1PrimaryClientCmAddr) .
+  eq client1PrimaryMastodonClientCodecActor = makeDestiniActor(client1PrimaryClientCodecAddr, image(1, 190000, 3000) :: image(2, 190000, 3000) :: image(3, 190000, 3000) :: image(4, 190000, 3000) :: image(5, 190000, 3000) :: image(6, 190000, 3000) :: image(7, 190000, 3000) :: image(8, 190000, 3000) :: image(9, 190000, 3000) :: image(10, 190000, 3000)) .
+  eq client1PrimaryMastodonClientUserModelActor = mkUMactor(client1PrimaryClientUmAddr, cp4-mastodon-client-mastodon-bidi-ma, client1PrimaryClientCmAddr) .
+  eq ircServer1MastodonServerContentManagerActor = mkRaceboatServer(ircServer1ServerCmAddr, ircServer1ServerCodecAddr, ircServer1ServerHttpAddr, ircServer1Addr, "server1_client1", "client1_server1", true) .
+  eq ircServer1MastodonServerHttpAdapterActor = makeMastodonClient(ircServer1ServerHttpAddr, masSrvAddr, ircServer1ServerCmAddr) .
+  eq ircServer1MastodonServerCodecActor = makeDestiniActor(ircServer1ServerCodecAddr, image(1, 190000, 3000) :: image(2, 190000, 3000) :: image(3, 190000, 3000) :: image(4, 190000, 3000) :: image(5, 190000, 3000) :: image(6, 190000, 3000) :: image(7, 190000, 3000) :: image(8, 190000, 3000) :: image(9, 190000, 3000) :: image(10, 190000, 3000)) .
+  eq ircServer1MastodonServerUserModelActor = mkUMactor(ircServer1ServerUmAddr, cp4-mastodon-server-mastodon-bidi-ma, ircServer1ServerCmAddr) .
+
+  --- client2Primary: mastodon HCS, "alice2" <-> "irc_server_1".
+  --- Client user model "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/client_mastodon_bidi.json" -> client2PrimaryMastodonClientUserModelActor.
+  --- Server user model "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/mastodon/server_mastodon_bidi.json" -> ircServer1MastodonServerUserModelActor.
+  ops client2PrimaryClientCmAddr client2PrimaryClientHttpAddr client2PrimaryClientCodecAddr client2PrimaryClientUmAddr : -> Address .
+  op client2PrimaryMastodonClientContentManagerActor : -> Actor .
+  op client2PrimaryMastodonClientHttpAdapterActor : -> Actor .
+  op client2PrimaryMastodonClientCodecActor : -> Actor .
+  op client2PrimaryMastodonClientUserModelActor : -> Actor .
+  eq client2PrimaryMastodonClientContentManagerActor = mkRaceboatClient(client2PrimaryClientCmAddr, client2PrimaryClientCodecAddr, client2PrimaryClientHttpAddr, client2PrimaryLeftEp, "client1_server1", "server1_client1") .
+  eq client2PrimaryMastodonClientHttpAdapterActor = makeMastodonClient(client2PrimaryClientHttpAddr, masSrvAddr, client2PrimaryClientCmAddr) .
+  eq client2PrimaryMastodonClientCodecActor = makeDestiniActor(client2PrimaryClientCodecAddr, image(1, 190000, 3000) :: image(2, 190000, 3000) :: image(3, 190000, 3000) :: image(4, 190000, 3000) :: image(5, 190000, 3000) :: image(6, 190000, 3000) :: image(7, 190000, 3000) :: image(8, 190000, 3000) :: image(9, 190000, 3000) :: image(10, 190000, 3000)) .
+  eq client2PrimaryMastodonClientUserModelActor = mkUMactor(client2PrimaryClientUmAddr, cp4-mastodon-client-mastodon-bidi-ma, client2PrimaryClientCmAddr) .
+
+  --- IRC workload for "alice1", profile "irc_casualchat" from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/irc/irc_casualchat.json".
+  op ircClient1WorkloadActor : -> Actor .
+  eq ircClient1WorkloadActor = mkIrcUMV2Actor(ircUser1Addr, "cp4-irc-irc-casualchat", ircClient1Addr) .
+
+  --- IRC client "alice1" on "client_net_1"; primary "irc_server_1" via mastodon.
+  op ircClient1Actor : -> Actor .
+  eq ircClient1Actor = withIrcSessions(mkIrcClient-cp4(ircClient1Addr, (client1PrimaryLeftEp), "alice1", (makeIrcChannelName("#chat"))), mkIrcHcsSessionEndpoint(client1PrimaryLeftEp, ircClient1Addr, client1PrimaryRightEp, true, ircClient1Addr, client1PrimaryClientCmAddr)) .
+
+  --- IRC workload for "alice2", profile "irc_casualchat" from "/private/var/folders/cd/mfz_hcd5501381s9gwnn8zpw0000gq/T/tmpba9fn_am/mastodon_isolated-e425e50d2ced499795afcd6ab2f15294/user_models/irc/irc_casualchat.json".
+  op ircClient2WorkloadActor : -> Actor .
+  eq ircClient2WorkloadActor = mkIrcUMV2Actor(ircUser2Addr, "cp4-irc-irc-casualchat", ircClient2Addr) .
+
+  --- IRC client "alice2" on "client_net_1"; primary "irc_server_1" via mastodon.
+  op ircClient2Actor : -> Actor .
+  eq ircClient2Actor = withIrcSessions(mkIrcClient-cp4(ircClient2Addr, (client2PrimaryLeftEp), "alice2", (makeIrcChannelName("#chat"))), mkIrcHcsSessionEndpoint(client2PrimaryLeftEp, ircClient2Addr, client2PrimaryRightEp, true, ircClient2Addr, client2PrimaryClientCmAddr)) .
+
+  --- IRC server "irc_server_1" on "server_net".
+  op ircServer1Actor : -> Actor .
+  eq ircServer1Actor = withIrcSessions(setAttrs(mkIrcServer(ircServer1Addr), (peerServers: (nil), remoteChannelMap: emptyNameClientsMap)), mkIrcHcsSessionEndpoint(client1PrimaryRightEp, ircServer1Addr, client1PrimaryLeftEp, false, ircClient1Addr, ircServer1ServerCmAddr) mkIrcHcsSessionEndpoint(client2PrimaryRightEp, ircServer1Addr, client2PrimaryLeftEp, false, ircClient2Addr, ircServer1ServerCmAddr)) .
+
+  --- Shared network transport.
+  op networkTransportActor : -> Actor .
+  eq networkTransportActor = makeTransportActor(transportAddr, nullAddr, nullAddr, dnsAddr, 'channel . 'cp4 . root) .
+
+  --- Network traffic observer.
+  op networkObserverActor : -> Actor .
+  eq networkObserverActor = mkAdversaryCp3(observerAddr, false) .
+
+  --- Local authoritative DNS server for transport setup.
+  op authoritativeDnsServerActor : -> Actor .
+  eq authoritativeDnsServerActor = < dnsAddr : Nameserver | db: (< 'cp4 . root, soa, 360000.0, soaData(360000.0) > < 'channel . 'cp4 . root, a, 360000.0, dnsAddr >), queue: nilQueue, forwardonly: nullAddr, queriesFwd: nilTAQL > .
+
+  --- Shared Mastodon cover service.
+  op sharedMastodonServerActor : -> Actor .
+  eq sharedMastodonServerActor = makeMastodonServer(masSrvAddr) .
+
+  --- Initial state.
+  op initState : Nat -> Config .
+  eq initState(seed:Nat) =
+    rCtr(seed:Nat)
+    mkIrcMonitor(ircMonitorAddr)
+    ircClient1WorkloadActor
+    ircClient1Actor
+    ircClient2WorkloadActor
+    ircClient2Actor
+    ircServer1Actor
+    networkTransportActor
+    networkObserverActor
+    authoritativeDnsServerActor
+    sharedMastodonServerActor
+    client1PrimaryMastodonClientContentManagerActor
+    client1PrimaryMastodonClientHttpAdapterActor
+    client1PrimaryMastodonClientCodecActor
+    client1PrimaryMastodonClientUserModelActor
+    ircServer1MastodonServerContentManagerActor
+    ircServer1MastodonServerHttpAdapterActor
+    ircServer1MastodonServerCodecActor
+    ircServer1MastodonServerUserModelActor
+    client2PrimaryMastodonClientContentManagerActor
+    client2PrimaryMastodonClientHttpAdapterActor
+    client2PrimaryMastodonClientCodecActor
+    client2PrimaryMastodonClientUserModelActor
+
+    --- Startup and workload events.
+    [85.998, (to ircUser1Addr from ircUser1Addr : burstDelayTO), 0]
+    [1.0, (to ircClient1Addr from ircClient1Addr : ClientStartConnect), 0]
+    [85.998, (to ircUser2Addr from ircUser2Addr : burstDelayTO), 0]
+    [1.0, (to ircClient2Addr from ircClient2Addr : ClientStartConnect), 0]
+    [0.0, (to client1PrimaryClientUmAddr from client1PrimaryClientUmAddr : actionR("ok")), 0]
+    [0.0, (to ircServer1ServerUmAddr from ircServer1ServerUmAddr : actionR("ok")), 0]
+    [0.0, (to client2PrimaryClientUmAddr from client2PrimaryClientUmAddr : actionR("ok")), 0]
+  .
+
+  --- Run timing (absolute simulation seconds).
+  --- Workload start: 85.998; conversation duration: 3600.0.
+  --- cp4Limit = workload start + conversation duration.
+  --- Use a distinct name: the DNS library already defines limit.
+  op cp4Limit : -> Float .
+  eq cp4Limit = 3685.998 .
+  op initConfig : -> Config .
+  eq initConfig = run({0.0 | nil} initState(0), cp4Limit) .
+endm
+set print attribute off .
+eof
