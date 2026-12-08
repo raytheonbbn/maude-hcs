@@ -28,6 +28,14 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 set show advisories off .
 
 sload byteseq.maude
@@ -39,6 +47,7 @@ sload ../../../deps/dns_formalization/Maude/common/apmaude.maude
 sload ../../../deps/dns_formalization/Maude/dns/probabilistic-model/parameters.maude
 
 sload ../../mastodon/maude/common/tag.maude
+sload ../../mastodon/maude/common/mas_id.maude
 sload ../../mastodon/maude/common/media_file.maude
 sload ../../irc/_irc_aux.maude
 sload ../../irc/common/_aux.maude
@@ -183,36 +192,57 @@ mod MC-INTERFACE is
  inc BYTESEQ .
  inc TAGS .
  inc MEDIA_FILES .
+ inc MAS_IDS .
 
 ***** RB perspective
   op fetchQ : ByteSeq -> Content .
   op fetchR : ByteSeqL -> Content .
   op fetchR : ByteSeqL ByteSeq -> Content .
+  --- Completed media fetch with its last fetched status ID.
+  ---                              images   hashtag min_id
+  op fetchR                      : ByteSeqL ByteSeq MasId -> Content .
 
   ---        Hashtag ImageList
   op tootQ : ByteSeq ByteSeqL -> Content .
   op tootR : String -> Content .
 
 *****  MC perspective  
-***** from _mas_aux
-  op GetMediaHashtag : Tag -> Content .
-  op GetMediaHashtag : Tag Nat -> Content .
+  --- Omitted bounds use the standard page limit and no minimum post ID.
+  ---                              hashtag
+  op GetMediaHashtag             : Tag -> Content .
+  eq GetMediaHashtag(TAG:Tag)
+    = GetMediaHashtag(TAG:Tag, MASTODON-FETCH-POST-LIMIT, nilMasId)
+  .
+  ---                              hashtag limit
+  op GetMediaHashtag             : Tag     Nat -> Content .
+  eq GetMediaHashtag(TAG:Tag, LIMIT:Nat)
+    = GetMediaHashtag(TAG:Tag, LIMIT:Nat, nilMasId)
+  .
+  --- Fetch the next bounded hashtag page above min_id.
+  ---                              hashtag limit min_id
+  op GetMediaHashtag             : Tag     Nat   MasId -> Content .
+  --- Post status (toot text).
+  op PostStatus : String -> Content .
+  --- Post status (toot text) with media attachments.
   op PostStatus : String MediaFileList -> Content .
-  op ResponseMediaList : Tag MediaFileList 
-                           -> Content [ctor] .
+  op ResponseMediaList : Tag MediaFileList -> Content [ctor] .
+  --- A completed page, including the last fetched status ID.
+  ---                              hashtag media         min_id
+  op ResponseMediaList           : Tag     MediaFileList MasId -> Content [ctor] .
+  --- Deployed Raceboat fetch limit, also Mastodon's default page size.
+  op MASTODON-FETCH-POST-LIMIT   : -> Nat .
+  eq MASTODON-FETCH-POST-LIMIT = 20 [owise] .
   op mkRequestResponse : String -> Content [ctor] .
 
 vars j n k j1 n1 k1 n0 id ix l bpf nf : Nat .
 vars d1 : Rat .
 vars str hstr : String .
-**** vars ix : FindResult .
 vars byteseq hashtag image efrag  efile : ByteSeq .
 vars byteseql imagel : ByteSeqL .
 vars tag : Tag .
 vars mediaFile : MediaFile .
 vars mediaFileList mediafileL : MediaFileList .
   
-**** op GetMediaHashtag -> Tag -> Content .
 
 op hashtag2string : ByteSeq -> String .
 eq hashtag2string(hashTag(hashtag:String)) = hashtag:String .
@@ -235,11 +265,18 @@ op tagstr2hashtag : String -> ByteSeq .
 eq tag2hashtag(makeTag(str)) = hashTag(str) .
           
 op translateFetchQ : Content -> [Content] .
-eq translateFetchQ(fetchQ(hashtag)) 
-   =  GetMediaHashtag(hashtag2tag(hashtag)) .
+eq translateFetchQ(fetchQ(hashtag))
+  = translateFetchQ(fetchQ(hashtag), nilMasId)
+.
 
-**** from media_file.maude
-**** op ResponseMediaList : Tag MediaFileList -> Content [ctor] .
+--- Translate an incremental fetch; new content managers start at min_id zero.
+---                              fetch request min_id
+op translateFetchQ             : Content       MasId -> [Content] .
+eq translateFetchQ(fetchQ(hashtag), minId:MasId)
+  = GetMediaHashtag(hashtag2tag(hashtag), MASTODON-FETCH-POST-LIMIT,
+                    minId:MasId)
+.
+
 
  op getImageListFromMCResponse : Content -> ByteSeqL .
  eq getImageListFromMCResponse(
@@ -267,6 +304,9 @@ eq translate2FetchR(ResponseMediaList(tag,mediaFileList))
     = fetchR(mediaFileL2bytesL(mediaFileList),
             tag2hashtag(tag) )
 .            
+eq translate2FetchR(ResponseMediaList(tag, mediaFileList, minId:MasId))
+  = fetchR(mediaFileL2bytesL(mediaFileList), tag2hashtag(tag), minId:MasId)
+.
 
 **** Defining makeMediaFilename
 

@@ -28,6 +28,77 @@
 ---
 --- MAUDE_HCS: end
 
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
+--- User request (verbatim, line-wrapped):
+--- Look at artifacts on the testbed but it seems that now, Mastodon HCS
+--- fetches the 20posts following a post id, and so on at the next fetch
+--- opportunity. Our RB + Mastodon models do not fully allow searches by post
+--- ids (though there are functions for it iirc). Propose modifications to
+--- allow the search by posts. One problem I think is that we store posts in a
+--- manner that is unordered. But I think we store them with post ids so it may
+--- be as simple as making sure the post ids are contiguous and increasing.
+--- Regardless, the changes should take advantage of what is already in the
+--- model and not be so additive. Use my style. Review the assumptions made in
+--- generating this code and ask for confirmation. Also look for guidelines on
+--- what to enter in the file markings for AI-assisted work and add the
+--- information requested (it will include this prompt, date, etc.)
+--- Follow-up constraints:
+--- Propose a patch without modifying my local directory
+--- do what you want in your sandboxes
+---
+--- Revision request (verbatim, line-wrapped):
+--- Change the proposed changes to do a `min_id` instead of `since_id`. Tell me
+--- the assumptions again. Yes, a new CM or a CM being reset will reset the
+--- post id to the earliest found. By the way, how does `min_id` fetches get
+--- bootstrapped? Does it first look for the oldest post related to a hashtag?
+--- and then goes from there?
+---
+--- Revision request, 2026-12-07 (verbatim, line-wrapped):
+--- `.` should go on their own line unless everything fits on the same line.
+--- align `.` with the op or eq.  Are you sure all of the lists are order
+--- preserving? In "the first returned post has the highest ID" is that even
+--- true?
+--- Should it not be possible to consolidate all fetches into the form that
+--- includes a min post Id, except when it is omitted, it is nilMasId?
+--- getMediaResponse() should be renamed to createMediaResponse().
+--- I prefer (popOp(setFetchedPostId(masClAttrs)) in that order, if possible.
+--- Related fetch forms now normalize to one request carrying min_id;
+--- nilMasId means the parameter was omitted. Legacy no-ID replies retain
+--- their original form. Post selection and lookup preserve the ordered
+--- hashtag list, so the first fetched post has the highest ID of that page.
+--- Arbitrary ResponseTootList values need not have that order. Record the
+--- returned post ID before popping the operation stack; those fields are
+--- independent. createMediaResponse builds the completed media reply.
+---
+--- Assumptions confirmed by the user on 2026-12-04:
+--- User confirmation: OK all assumptions seem reasonable
+--- - Use min_id to fetch the next 20 matching statuses above the remembered
+---   post ID. Select the nearest newer IDs, then return them newest first as
+---   Mastodon does. IDs increase but may have gaps; no post storage is changed.
+--- - A new or fully reconstructed content manager starts at min_id zero.
+---   Allocated IDs are positive, so the first page includes the earliest
+---   available matching post. No separate oldest-post lookup is needed.
+---   Using the earliest post's own ID would exclude that post. An ordinary
+---   send-batch reset does not reset the remembered fetched post ID.
+--- - Each frontend and backend owns one fixed receive hashtag and remembers
+---   its own fetched post ID, in both unified and per-HCS deployment modes.
+--- - Remember the highest returned ID when all page media has been retrieved,
+---   before decode. Empty pages retain the ID; media-free statuses advance it.
+---   Failure/retry scheduling and HTTP size/delay proxies remain unchanged.
+--- This revision implements the requested next-page behavior. The retained
+--- testbed requests use since_id, so native HCS requests must also change to
+--- min_id to produce the same selection under a backlog. The installed
+--- Mastodon 4.2.0 source confirms min_id selection and newest-first response
+--- order. Native HCS assignment/error timing was not independently verified.
+
+
 --- Raceboat Mastodon upgrade v1.4; Codex (GPT-6); 2026-12-02.
 --- User request:
 --- Consider main (do not mess with my local repository) and raceboat mastodon
@@ -258,6 +329,14 @@ if (to cmsAddr from mcAddr :
     ResponseMediaList(tag,mediaFileList) ) := msg
 /\  c:Content := translate2FetchR( 
                   ResponseMediaList(tag,mediaFileList))
+.
+
+ceq cmRcvMCResponse(attrs,msg,T) =
+  srcvFetchR(attrs, (to cmsAddr from mcAddr : c:Content))
+if (to cmsAddr from mcAddr :
+    ResponseMediaList(tag, mediaFileList, postId:MasId)) := msg
+/\ c:Content := translate2FetchR(
+                  ResponseMediaList(tag, mediaFileList, postId:MasId))
 .
 
 ----------- end handle MC Response ------------------------

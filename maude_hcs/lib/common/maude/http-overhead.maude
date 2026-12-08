@@ -1,3 +1,11 @@
+--- Generated with the help of AI
+--- AI Model: GPT-6 (Codex)
+--- Date: 2026-12-07
+--- Version: post-ID fetch proposal v3.0
+--- Code reviewed and validated by: Pending human review
+--- Intent: Model Raceboat's incremental Mastodon min_id fetch requests.
+--- Full request and assumptions: raceboatMastodonBidir/maude/rb-cm-bidir-mas.maude.
+
 set show advisories off .
 
 ***(
@@ -56,8 +64,7 @@ vars str : String .
 op isHttpReq : Content -> Bool .
 eq isHttpReq(makeHttpRequest(postRequest, mediaFile)) = true .
 eq isHttpReq(makeHttpRequest(postRequest, hashstr,masIdL)) = true .
-eq isHttpReq(makeHttpRequest(getRequest, tag)) = true .
-eq isHttpReq(makeHttpRequest(getRequest, tag, n)) = true .
+eq isHttpReq(makeHttpRequest(getRequest, tag, n, postId:MasId)) = true .
 eq isHttpReq(makeHttpRequest(getRequest, url)) = true .
 eq isHttpReq(c:Content) = false [owise] .
 
@@ -141,26 +148,13 @@ if (to msAddr from mcAddr :
 [ print "Add overhead for status POST " msg ]
 .
 
-**** this case is broken
-ceq overhead(msg) = 
-  tgenGetTagOverhead(msg0)
-if (to msAddr  from mcAddr : 
-    makeHttpRequest(getRequest, tag))
-    := msg
-/\ not(toRouter(msg))   and not(fromRouter(msg))  
-/\ msg0 := stripZ(msg)
-[ print "Add overhead for Search " msg ]
-.
-
-*** not used???
-ceq overhead(msg) = 
- tgenGetTagNOverhead(msg0)
-if (to msAddr from mcAddr : 
-    makeHttpRequest(getRequest, tag, n))
-    := msg
-/\ not(toRouter(msg))  and not(fromRouter(msg))   
-/\ msg0 := stripZ(msg)
-[ print "Add overhead for Search " msg ]
+--- All hashtag requests share the existing search overhead proxy.
+ceq overhead(msg) = tgenGetTagNOverhead(msg0)
+  if (to msAddr from mcAddr :
+        makeHttpRequest(getRequest, tag, n, postId:MasId)) := msg
+    /\ not(toRouter(msg)) and not(fromRouter(msg))
+    /\ msg0 := stripZ(msg)
+  [print "Add overhead for Search " msg]
 .
 
 ceq overhead(msg) = 
