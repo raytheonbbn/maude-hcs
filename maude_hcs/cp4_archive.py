@@ -1,4 +1,15 @@
+# Generated with the help of AI
+# AI Model: GPT-6 (Codex; review revisions)
+# Date: 2026-12-08
+# Code reviewed and validated by: Dylan Cirimelli-Low
+# Intent: Import archived CP4 client identities, workloads, and recorded timing.
+
 """Resolve a CP4 spotcheck archive without executing any testbed code.
+
+An extracted bundle contains ``logs/instance_map.json``, client logs, and
+``logs/adversary_run.json``. Client commands and CSV workloads are under
+``instance_artifacts/<instance>/<container>/``. The parsed CP4 configuration
+supplies the client order, node types, and networks used to resolve that layout.
 
 Archived CSVs are concrete IRC inputs. HCS ``*_actions.json`` files are concrete
 action schedules, not Markov profiles, and are deliberately not substituted for
@@ -23,12 +34,14 @@ from .cp4_config import Cp4Config, Cp4ConfigError
 
 
 def _object(value: Any, location: str) -> dict:
+    """Return a mapping or raise ``Cp4ConfigError`` naming its source location."""
     if not isinstance(value, dict):
         raise Cp4ConfigError(f"{location}: expected an object")
     return value
 
 
 def _read_json(path: Path) -> Any:
+    """Decode UTF-8 JSON, reporting file and parse failures as config errors."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -36,6 +49,7 @@ def _read_json(path: Path) -> Any:
 
 
 def _filename(value: Any, location: str) -> str:
+    """Validate a nonempty path component, excluding directories and dot paths."""
     # These values identify files inside the archive, never shell commands or
     # arbitrary paths outside it. Avoid interpreting glob characters as patterns.
     if (not isinstance(value, str) or not value or value in {".", ".."}
@@ -45,6 +59,7 @@ def _filename(value: Any, location: str) -> str:
 
 
 def _utc(value: Any, location: str) -> datetime:
+    """Parse an offset-bearing ISO timestamp and normalize it to aware UTC."""
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (AttributeError, TypeError, ValueError) as error:
@@ -55,10 +70,17 @@ def _utc(value: Any, location: str) -> datetime:
 
 
 def _iso(value: datetime) -> str:
+    """Format a timestamp for metadata, spelling the UTC offset as ``Z``."""
     return value.isoformat().replace("+00:00", "Z")
 
 
 def _log_times(path: Path, nickname: str) -> tuple[datetime, datetime]:
+    """Return the first registration attempt and workload start from a client log.
+
+    Testbed INFO timestamps have no offset and are interpreted as UTC. The
+    workload marker must match the nickname, optionally followed by a run
+    suffix. Missing markers or a workload start before registration are errors.
+    """
     registration = workload = None
     pattern = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+) INFO (.*)$")
     start_pattern = re.compile(re.escape(nickname) + r"(?:_\S+)? Starting\.\.\.$")
@@ -85,6 +107,12 @@ def _log_times(path: Path, nickname: str) -> tuple[datetime, datetime]:
 
 
 def _command_options(path: Path, container: str) -> tuple[str, str]:
+    """Read ``(nickname, CSV filename)`` from a container's Compose command.
+
+    Commands may be shell-style strings or token lists; they are only parsed,
+    never executed. Require exactly one ``-n`` and ``-a`` value, each a single
+    path component, to identify the matching log and workload inside the bundle.
+    """
     try:
         compose = _object(yaml.safe_load(path.read_text(encoding="utf-8")), str(path))
         services = _object(compose.get("services"), f"{path}: services")
@@ -106,6 +134,18 @@ def _command_options(path: Path, container: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class ArchiveInputs:
+    """Resolved archive sources and default simulation timing, in seconds.
+
+    ``root`` is the absolute bundle directory. ``workloads`` maps configured
+    client names to CSV paths; ``clients`` maps the same names to archived
+    identities, source paths, and UTC timestamps for the generated manifest.
+    ``registration_times`` are absolute simulation times. ``workload_offsets``
+    are relative to ``workload_start``, the earliest workload start in simulation
+    time. ``duration`` runs from that start to the recorded orchestrator end,
+    rather than using the configured CSV conversation duration. ``metadata``
+    retains source locations, the UTC origin, and the original timeline details.
+    """
+
     root: Path
     workloads: dict[str, Path]
     clients: dict[str, dict[str, Any]]
@@ -116,7 +156,15 @@ class ArchiveInputs:
     metadata: dict[str, Any]
 
     def profile_path(self, kind: str, filename: str, fallback: Path) -> Path:
-        """Use an explicit model directory or an unambiguous archived profile."""
+        """Return a profile file, preferring the caller's resolved fallback path.
+
+        If ``fallback`` is absent, search ``instance_artifacts`` for the basename
+        of ``filename`` (adding ``.json`` when it has no suffix). Multiple copies
+        must be byte-identical. Missing, conflicting, or non-object inputs raise
+        ``Cp4ConfigError``; ``kind`` labels those diagnostics. Profile schema
+        validation remains the caller's responsibility, and sampled action
+        arrays cannot substitute for profile objects.
+        """
         fallback = Path(fallback)
         if fallback.is_file():
             candidates = [fallback]
@@ -145,11 +193,22 @@ class ArchiveInputs:
 def load_archive(root: Path, config: Cp4Config) -> ArchiveInputs:
     """Map archived clients and normalize recorded UTC timing to simulation time.
 
+    ``root`` is an extracted bundle directory and ``config`` is its parsed CP4
+    configuration. In configuration order, clients of each node type receive
+    one-based container ordinals: ``client_<node type>_<ordinal>``. The instance
+    map must identify exactly one host containing that container on the client's
+    network. Its Compose command supplies the nickname and CSV filename; the
+    nickname must identify exactly one client log. Duplicate identities, missing
+    inputs, and inconsistent archive metadata raise ``Cp4ConfigError``.
+
     Simulation second one is the first recorded IRC connection attempt. The
     input offset and client staggering are retained. The default horizon is the
     recorded orchestrator end, including the idle tail after the CSVs finish.
     Only sleep-only orchestrator runs are supported; silently omitting an attack
     would produce a different experiment.
+
+    Return source paths and timing in ``ArchiveInputs`` without modifying the
+    archive. CSV parsing and CLI timing overrides are handled by the generator.
     """
     root = Path(root).resolve()
     logs, artifacts = root / "logs", root / "instance_artifacts"

@@ -90,6 +90,8 @@ mod IRC-SESSION-INTERFACE is
   --- Send decisions and delay calculation happen before translation. This hop
   --- adds no latency or random draws and retains the original generation even
   --- if another connection event is processed at the same simulation time.
+  --- Translation and delivery hops use zero relative delay; the scheduler
+  --- adds its current time when it queues each message.
   rl [session-send-encoded]:
     < ownerAddr : ownerType | ownerAttrs, sessionEndpoints:
       (sessionEndpoint(endpointAddr, (endpointAttrs, localIrcAddress: localIrcAddr,
@@ -118,8 +120,8 @@ mod IRC-SESSION-INTERFACE is
         localIrcAddress: localIrcAddr, peerEndpointAddress: peerEndpointAddr)) otherEndpoints) >
     (if liveSession(endpointAttrs) and generation == epochOf(endpointAttrs)
         and (not isClient or not brokenSocket(endpointAttrs))
-     then {currentTime, (to localIrcAddr from endpointAddr :
-       (if isClient then SessionDelivery(generation, ircMessage) else ircMessage fi))}
+     then [0.0, (to localIrcAddr from endpointAddr :
+       (if isClient then SessionDelivery(generation, ircMessage) else ircMessage fi)), 0]
      else null fi)
   .
 
@@ -231,9 +233,9 @@ mod IRC-SESSION-INTERFACE is
         clientSide: true, localIrcAddress: localIrcAddr,
         peerEndpointAddress: peerEndpointAddr, wireDelay: oneWayDelay)) otherEndpoints) >
        (if getIsLinkUp(endpointAttrs) then
-         {currentTime, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
+         [0.0, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
            generation, (1.0 + 2.0 * DefaultHandshakeRoundTrips) * oneWayDelay))
-           from localIrcAddr : ClientConnect(userAddr, generation))}
+           from localIrcAddr : ClientConnect(userAddr, generation)), 0]
         else null fi)
     if generation > epochOf(endpointAttrs)
     [ print "(" currentTime ") IRC Session " endpointAddr " starts connection; epoch " generation ]
@@ -310,8 +312,8 @@ mod IRC-SESSION-INTERFACE is
        (if generation == epochOf(endpointAttrs)
         then (if liveSession(endpointAttrs) and not brokenSocket(endpointAttrs)
               then (if getIsLinkUp(endpointAttrs) then
-                {currentTime, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
-                  generation, oneWayDelay)) from localIrcAddr : ircMessage)} else null fi)
+                [0.0, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
+                  generation, oneWayDelay)) from localIrcAddr : ircMessage), 0] else null fi)
               else (if isLivenessPing(ircMessage) then [0.0, (to localIrcAddr from endpointAddr :
                 ClientConnLost(generation)), 0] else null fi) fi)
         else null fi)
@@ -330,8 +332,8 @@ mod IRC-SESSION-INTERFACE is
         peerEndpointAddress: peerEndpointAddr, wireDelay: oneWayDelay)) otherEndpoints) >
        (if generation == epochOf(endpointAttrs) and liveSession(endpointAttrs) and
          getIsLinkUp(endpointAttrs)
-        then {currentTime, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
-          generation, oneWayDelay)) from localIrcAddr : ircMessage)}
+        then [0.0, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
+          generation, oneWayDelay)) from localIrcAddr : ircMessage), 0]
           else null fi)
     [ print "(" currentTime ") IRC Session " endpointAddr " processes server output; epoch " generation ]
   .
@@ -348,8 +350,8 @@ mod IRC-SESSION-INTERFACE is
         peerEndpointAddress: peerEndpointAddr, wireDelay: oneWayDelay)) otherEndpoints) >
        (if liveSession(endpointAttrs) and not brokenSocket(endpointAttrs)
         then (if getIsLinkUp(endpointAttrs) then
-          {currentTime, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
-            epochOf(endpointAttrs), oneWayDelay)) from localIrcAddr : ircMessage)} else null fi)
+          [0.0, (to byteSeq(ircSessionOutput(endpointAddr, peerEndpointAddr,
+            epochOf(endpointAttrs), oneWayDelay)) from localIrcAddr : ircMessage), 0] else null fi)
         else (if isClient and isLivenessPing(ircMessage)
               then [0.0, (to localIrcAddr from endpointAddr : ClientConnLost(epochOf(endpointAttrs))), 0]
                 else null fi) fi)
@@ -386,8 +388,8 @@ mod IRC-SESSION-INTERFACE is
                          currentTime + DefaultRegistrationPenalty),
          clientSide: false, localIrcAddress: localIrcAddr,
          peerEndpointAddress: peerEndpointAddr)) otherEndpoints) >
-       {currentTime, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
-         from peerEndpointAddr : ircMsgToByteseq(ClientConnect(userAddr, generation)))}
+       [0.0, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
+         from peerEndpointAddr : ircMsgToByteseq(ClientConnect(userAddr, generation))), 0]
        [DefaultServerScan, (to endpointAddr from endpointAddr : SessionCheck(generation)), 0]
     if getIsLinkUp(endpointAttrs)
       /\ generation > epochOf(endpointAttrs)
@@ -425,8 +427,8 @@ mod IRC-SESSION-INTERFACE is
       (sessionEndpoint(endpointAddr, (endpointAttrs, localIrcAddress: localIrcAddr,
         peerEndpointAddress: peerEndpointAddr)) otherEndpoints) >
        (if liveSession(endpointAttrs) and generation == epochOf(endpointAttrs)
-        then {currentTime, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
-          from peerEndpointAddr : sessionBytes)} else null fi)
+        then [0.0, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
+          from peerEndpointAddr : sessionBytes), 0] else null fi)
     [ print "(" currentTime ") IRC Session " endpointAddr " processes queued input; epoch " generation ]
   .
 
@@ -441,8 +443,8 @@ mod IRC-SESSION-INTERFACE is
     < ownerAddr : ownerType | ownerAttrs, sessionEndpoints:
       (sessionEndpoint(endpointAddr, (endpointAttrs, clientSide: true, localIrcAddress: localIrcAddr,
         peerEndpointAddress: peerEndpointAddr)) otherEndpoints) >
-       {currentTime, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
-         from peerEndpointAddr : ircMsgToByteseq(ircMessage))}
+       [0.0, (to ircMsg(ircSessionInput(endpointAddr, localIrcAddr, generation))
+         from peerEndpointAddr : ircMsgToByteseq(ircMessage)), 0]
     if getIsLinkUp(endpointAttrs)
       /\ liveSession(endpointAttrs)
       /\ not brokenSocket(endpointAttrs)

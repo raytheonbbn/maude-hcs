@@ -1,3 +1,9 @@
+# Generated with the help of AI
+# AI Model: GPT-6 (Codex; review revisions)
+# Date: 2026-12-08
+# Code reviewed and validated by: Dylan Cirimelli-Low
+# Intent: Verify IRC session translation, monitoring, timing, and socket semantics.
+
 """Session translation records only valid chat while retaining socket semantics."""
 
 from collections import Counter
