@@ -149,6 +149,14 @@ rl [weird-nameserver-response-passthru]:
    N]
   .
 
+op scheduleSend : Msg Float -> ScheduleMsg .
+eq scheduleSend((to udp(TO_ADDR) from FROM_ADDR : CONTENT:Content), T)
+  = [T,
+     (to udp(TO_ADDR) from FROM_ADDR : CONTENT:Content),
+     dropParamd(to TO_ADDR from FROM_ADDR : CONTENT:Content)]
+.
+eq scheduleSend(msg, T) = [T, msg, 0] [owise] .
+
 ----  receivs DNS query with weird name
 ----  the WNS implements its own DNS logic and responds directly
 ----    without relying on the wrapped NS; this may challenge
@@ -177,6 +185,7 @@ crl [wnameserver-receive-query-weird]:
     [sampleUniform(pacingTimeoutDelay, pacingTimeoutDelayMax), (to BOB : pktTimeout(getPkt(queuedMsg))), 0] fi)
   --- Message back to Alice
   (if isLastFrag then [lastFragDelay + delayParamd(msgOut), msgOut, dropParamd(msgOut)] else [delayParamd(msgOut), msgOut, dropParamd(msgOut)] fi)
+  scheduleSend(msgOut, (if isLastFrag then lastFragDelay else 0. fi))
   --- The message to send to Bob if packet is fully assembled
   (if appMsgOut == nullMsg then null else delayMsgs(appMsgOut,null) fi)
 ***   [0., appMsgOut, 0]
@@ -440,7 +449,7 @@ crl [wnameserver-receive-query-weird]:
     {T, (to ADDR from ALICE : Pkt)}
     =>
     < ADDR : WClient | wattrsNext, timeLastRecvd: T >
-    [delayParamd(msgOut), msgOut, dropParamd(msgOut)]
+    scheduleSend(msgOut, 0.)
     [ackTimeoutDelay + genRandom(0.0, 0.0001), (to ADDR : ackTimeout(sentFragment)), 0]
     --- TODO: Modify rule to drop incoming message if >= 2, continue on with current.
     if (not isSending(wattrs) or getNumAttempts(wattrs) >= 2)
@@ -467,9 +476,9 @@ crl [wnameserver-receive-query-weird]:
 ****BeginMsgs
     --- If the server ACKed the last fragment of our packet, ping some time later (iodine defaults to 20ms) (client.c:1053)
     (if msgOutExt == nullMsg 
-     then 
-     delayMsgs((to getFromAddr(response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE)) : start),null)
-     else [delayParamd(msgOutExt), msgOutExt, dropParamd(msgOutExt)] fi)
+      then delayMsgs((to getFromAddr(response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE)) : start),null)
+      else scheduleSend(msgOutExt, 0.)
+     fi)
     (if ((msgOutExt == nullMsg) or (txComplete == true))
         then null 
         else [ackTimeoutDelay + genRandom(0.0, 0.0001), (to ADDR : ackTimeout(sentFragment)), 0]
@@ -532,7 +541,7 @@ crl [wnameserver-receive-query-weird]:
     =>
     < ADDR : WClient | wattrsNext >
 
-    (if shouldSendPing then [delayParamd(msgOut), msgOut, dropParamd(msgOut)] else null fi)
+    (if shouldSendPing then scheduleSend(msgOut, 0.) else null fi)
     (if shouldSendPing then [1.0 + 0.01, (to ADDR : pingTimeout(ALICE, BOB)), 0] else [T' + 1.0 + 0.01 - T, (to ADDR : pingTimeout(ALICE, BOB)), 0] fi)
     if T' := getTimeLastRecvd(wattrs)
       /\ shouldSendPing := (T' + 1.0 < T)
@@ -550,7 +559,7 @@ crl [wnameserver-receive-query-weird]:
     (if msgOutExt == nullMsg 
      then delayMsgs((to getFromAddr(FRAGMENT) : start),null)
 ****     [0.0, (to getFromAddr(FRAGMENT) : start), 0] 
-     else [delayParamd(msgOutExt), msgOutExt, dropParamd(msgOutExt)] fi)
+     else scheduleSend(msgOutExt, 0.) fi)
     (if msgOutExt == nullMsg then null else [ackTimeoutDelay + genRandom(0.0, 0.00001), (to ADDR : ackTimeout(sentFragment)), 0] fi)
     if isSending(wattrs)
       --- If the timed out fragment does not match the current fragment, 

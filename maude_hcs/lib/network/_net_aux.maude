@@ -642,5 +642,28 @@ mod NETWORK_NODE is
     [print "No query match for response " MSG]
   .
  
+  --- Currently, the Adversary Attributes are untouched. CP4 does not seem to
+  --- track UDP / DNS.
+  ---             AdvAttrs      Out Rand  returns AdvAttrs
+  op handleUdp  : AttributeSet  Msg Nat   -> AttributeSetMsgsNat .
+  eq handleUdp(advAttrs, MSG, j)
+    = {advAttrs, null, j} [owise print "Failed to handle UDP." ]
+  .
+  ceq handleUdp(advAttrs, (to REMOTE_ADDR from LOCAL_ADDR : CONTENT), j)
+    = {advAttrsLast, outMsgs, s s j}
+    if advAttrsLast := advAttrs
+      /\ msg_src_to_ixp := (to IXP-DEFAULT-ADDR from LOCAL_ADDR : CONTENT)
+      /\ msg_ixp_to_tgt := (to REMOTE_ADDR from IXP-DEFAULT-ADDR : CONTENT)
+      /\ delay:Float := delayParamdX(j, msg_src_to_ixp)
+                        + delayParamdX(s j, msg_ixp_to_tgt)
+      /\ localAddr  := (if CONTENT :: Response
+                          then LOCAL_ADDR
+                          else udp(LOCAL_ADDR)
+                        fi)
+      --- TODO: Add drop probability. 
+      /\ outMsgs := [delay:Float, (to REMOTE_ADDR from localAddr : CONTENT), 0]
+      --- TODO: Add to adversary.
+  .
+
 endm
 

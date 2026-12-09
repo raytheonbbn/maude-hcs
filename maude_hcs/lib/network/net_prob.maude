@@ -162,10 +162,10 @@ mod NETWORK_CONNECTION is
   --- handleDnsResponse takes/returns ConnxnAttrs. Store it in NetAttrs.
   --- Schedule the ACK for the first send on either kind of connection.
   crl [net-dns-resp]:
-    {T, (to netAddr from rsvAddr : dnsResponse)}
     rCtr(j)
     < netAddr : TransportActor | netAttrs >
     < advAddr : Adversary | advAttrs >
+    {T, (to netAddr from rsvAddr : dnsResponse)}
   =>
     rCtr(j1)
     < netAddr : TransportActor | netAttrsLast >
@@ -180,5 +180,25 @@ mod NETWORK_CONNECTION is
     [ print "(" T ") net actor received dns response, sending " smsgs "." ]
   .
 
+  *********************************************************
+  **** udp
+  ***********************************************************
+  --- From local channel endpoint to remote channel endpoint, before transport
+  --- is applied.
+  crl [net-udp-all]:
+    rCtr(j)
+    < netAddr : TransportActor | netAttrs >
+    < advAddr : Adversary | advAttrs >
+    --- msg is of the form to udp(dst) from src : content (a query or response).
+    {T, (to udp(REMOTE_ADDR) from LOCAL_ADDR : content)}
+  =>
+    rCtr(j1)
+    < netAddr : TransportActor | netAttrs >
+    < advAddr : Adversary | advAttrsLast >
+    smsgs
+    if {advAttrsLast, smsgs, j1}
+        := handleUdp(advAttrs, (to REMOTE_ADDR from LOCAL_ADDR : content), j)
+    [ print "(" T ") net actor received UDP packet, sending " smsgs "." ]
+  .
 endm
 eof
