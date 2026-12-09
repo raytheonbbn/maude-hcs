@@ -1,5 +1,5 @@
 --- Compute channel traffic counts and 22 features per observed flow window.
---- Direction is fixed by fid(server,client,id) and [forward,backward].
+--- Direction is fixed by fid(client,server,id) and [forward,backward].
 --- No protocol parsing, classification, raw-log conversion, or flow discovery.
 --- Channel membership is provided by the scenario's isChannelFlow(label,fid).
 --- Input keys must be unique; each connection has one forward new? = true marker.
@@ -19,7 +19,7 @@
 ---   channelResult(aggregateStats(...), flowSamples(...)).
 --- Place the supplied primitive definition beside this file as flowMap.maude.
 --- Input example (one bidirectional flow, connection counter 7):
----   fid(serverAddr, clientAddr, 7) ~>
+---   fid(clientAddr, serverAddr, 7) ~>
 --- Lists: [tp(1.0, 1.1, 1.2, true, 100) :; tp(3.0, 3.1, 3.2, false, 150),
 ---      tp(2.0, 2.1, 2.2, false, 200)]
 --- In each tp(Ts,Tx,Tr,new?,size), timestamps are seconds and size is bytes.
@@ -31,7 +31,7 @@
 --- while newConnectionIndicator independently checks the initiation marker by Ts.
 ---
 --- Define channel membership OUTSIDE this module, in a scenario module, e.g.:
----   eq isChannelFlow("hcs_sky", fid(serverAddr, clientAddr, N)) = true .
+---   eq isChannelFlow("hcs_sky", fid(clientAddr, serverAddr, N)) = true .
 ---   eq isChannelFlow(Label, FlowKey) = false [owise] .
 --- Declare N : Nat, Label : String, and FlowKey : FlowId in that module.
 --- The scenario owns label names, endpoint matching, and any id restrictions.
@@ -143,7 +143,7 @@ mod FLOW-FEATURES-CP4 is
   vars Tstart Tend : Float .
   var vp : NetId .
   vars ServerAddress ClientAddress : Address .
-  vars ConnectionId PacketBytes FlowCount PacketCount ByteCount : Nat .
+  vars PacketBytes FlowCount PacketCount ByteCount : Nat .
   vars Dst2SrcPackets Dst2SrcBytes : Nat .
   --- Flows is the complete input; RestFlows is the unprocessed recursion tail.
   vars Flows RestFlows : FlowMap .
@@ -385,14 +385,18 @@ mod FLOW-FEATURES-CP4 is
   op collectSamples : NetId String FlowMap Float Float -> FlowSamples .
   eq collectSamples(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = noFlowSamples .
   eq collectSamples(vp, ChannelLabel,
-       (fid(ServerAddress, ClientAddress, ConnectionId) ~> [ForwardPackets, BackwardPackets]) RestFlows,
+       (FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
        Tstart, Tend) =
-    (if isChannelFlow(ChannelLabel, fid(ServerAddress, ClientAddress, ConnectionId))
+    (if isChannelFlow(ChannelLabel, FlowKey)
      then flowNonemptySample(
        computeSample(
-         fid(ServerAddress, ClientAddress, ConnectionId),
-         filterFlowPackets(vp, ServerAddress, ClientAddress, ForwardPackets, Tstart, Tend),
-         filterFlowPackets(vp, ClientAddress, ServerAddress, BackwardPackets, Tstart, Tend),
+         FlowKey,
+         filterFlowPackets(vp,
+           getFlowServer(FlowKey), getFlowClient(FlowKey),
+           ForwardPackets, Tstart, Tend),
+         filterFlowPackets(vp,
+           getFlowClient(FlowKey), getFlowServer(FlowKey),
+           BackwardPackets, Tstart, Tend),
          Tstart))
      else noFlowSamples fi)
     collectSamples(vp, ChannelLabel, RestFlows, Tstart, Tend) .
@@ -416,10 +420,12 @@ mod FLOW-FEATURES-CP4 is
   op newConnectionCount : NetId String FlowMap Float Float -> Nat .
   eq newConnectionCount(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = 0 .
   eq newConnectionCount(vp, ChannelLabel,
-       (fid(ServerAddress, ClientAddress, ConnectionId) ~> [ForwardPackets, BackwardPackets]) RestFlows,
+       (FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
        Tstart, Tend) =
-    (if isChannelFlow(ChannelLabel, fid(ServerAddress, ClientAddress, ConnectionId))
-     then newConnectionIndicator(vp, ServerAddress, ClientAddress, ForwardPackets, Tstart, Tend)
+    (if isChannelFlow(ChannelLabel, FlowKey)
+     then newConnectionIndicator(vp,
+       getFlowServer(FlowKey), getFlowClient(FlowKey),
+       ForwardPackets, Tstart, Tend)
      else 0 fi) + newConnectionCount(vp, ChannelLabel, RestFlows, Tstart, Tend) .
 
   --- trafficCounts(FlowCount, PacketCount, ByteCount) holds exact Nat counts.
