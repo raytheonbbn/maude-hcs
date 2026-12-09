@@ -38,6 +38,8 @@ mod OBFS4_AUX is
   pr BYTESEQ .
 
   vars THIS LOCAL REMOTE FROM_ADDR : Address .
+  var payload : ByteSeq .
+  var pad : Nat .
 
   op Obfs4Node : -> ActorType [ctor] .
   
@@ -71,12 +73,14 @@ mod OBFS4_AUX is
   --- Encapsulate ByteSeq into an Obfs4Frame with random padding length.
   ---           payload paddingLen
   op obfs4Frame : ByteSeq Nat -> Content [ctor] .
+  --- The frame itself has a byte length and can be packed as a ByteSeq.
+  mb obfs4Frame(payload, pad) : ByteSeq .
   
   op getSize : Content -> Nat .
   --- Size evaluation mapping abstract Content to byte length
   --- Obfs4 Framing Overhead is 19 bytes per frame: 2 (length) + 1 (type) + 16 (MAC)
   --- Total = 3 + payload size + padding + 16 = payload size + padding + 19.
-  eq getSize(obfs4Frame(payload:ByteSeq, pad:Nat)) = getSize(payload:ByteSeq) + pad:Nat + 19 .
+  eq getSize(obfs4Frame(payload, pad)) = getSize(payload) + pad + 19 .
   
   eq getSize(AnyContent:Content) = 0 [owise] .
 endm

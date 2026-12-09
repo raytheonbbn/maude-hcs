@@ -44,13 +44,15 @@ mod NETWORK_CONNECTION is
   inc DELAY-X .
   inc DNS-UTIL .
   
-  vars advAddr rsvAddr : Address .
-  vars channelClientAddr channelServerAddr localAddr netAddr netClientAddr netServerAddr remoteAddr LOCAL_ADDR REMOTE_ADDR IXP_ADDR : Address .
+  vars advAddr appAddr replyAddr rsvAddr        : Address .
+  vars netAddr LOCAL_ADDR REMOTE_ADDR IXP_ADDR  : Address .
   vars advAttrs advAttrsNext advAttrsLast               : AttributeSet .
-  vars flowAttrs linkAttrs linkToIxpAttrs               : AttributeSet .
+  vars flowAttrs flushFlow linkAttrs linkToIxpAttrs     : AttributeSet .
   vars netAttrs netAttrsNext netAttrsLast netAttrsTrans : AttributeSet .
   vars logAttrs logAttrsNext                            : AttributeSet .
   vars connxnAttrs connxnAttrsTrans connxnAttrsNext     : AttributeSet .
+  vars bytes firstBytes : ByteSeq .
+  vars bytesList : ByteSeqL .
   vars smsgs amsgs amsgs0 conf msgs : Config .
   vars content : Content .
   vars connxnHandle CONNXN_HANDLE : ConnxnHandle .
@@ -58,9 +60,9 @@ mod NETWORK_CONNECTION is
   vars TIME_LIST TIME_LIST_TO_IXP : FloatList .
   vars ackTimerMsg msg msg0 msg_to_ixp transportMsg msg_src_to_ixp msg_ixp_to_tgt  : Msg .
   vars j j1 jTrans jNext n ctr : Nat .
-  vars amsg  amsg0 : ActiveMsg .
   vars dnsResponse : Response .
   vars dmsg : ScheduleMsg .
+  vars scheduler : Scheduler .
   
   *********************************************************
   **** Network Actor Rules -- tcp
@@ -85,7 +87,7 @@ mod NETWORK_CONNECTION is
 
 
   --- Receive req (in flight) and pass up a tcpOn reply address.
-  --- flowAttrs here holds only srcAddr, dstAddr, persist and connxnId.
+  --- flowAttrs carries the connection identity and an optional batch marker.
   crl [net-tcp-rx-fwd]:
     < netAddr : TransportActor | netAttrs >
     {T, (to REMOTE_ADDR from LOCAL_ADDR : content :: flowAttrs)}
@@ -93,9 +95,31 @@ mod NETWORK_CONNECTION is
     < netAddr : TransportActor | netAttrs >
     [0., (to REMOTE_ADDR from tcpOn(LOCAL_ADDR, makeConnxnHandle(flowAttrs))  : content), 0]
     if isFwd(flowAttrs, REMOTE_ADDR)
+      /\ not getTcpBatched(flowAttrs)
     [ print "(" T ") Net Actor handled TCP req receive, passing up." ]
   .
 
+  --- Schedule the byte payloads in order. Insert the tail first because
+  --- the scheduler queues a new same-time event ahead of existing ones.
+  op scheduleByteSeqs : ByteSeqL Address Address Scheduler -> Scheduler .
+  eq scheduleByteSeqs(nilBS, appAddr, replyAddr, scheduler) = scheduler .
+  eq scheduleByteSeqs(firstBytes :: bytesList, appAddr, replyAddr, scheduler)
+    = insert(scheduleByteSeqs(bytesList, appAddr, replyAddr, scheduler),
+             [0.0, (to appAddr from replyAddr : firstBytes), 0]) .
+
+  crl [net-tcp-rx-packed-fwd]:
+    < netAddr : TransportActor | netAttrs >
+    {T, (to REMOTE_ADDR from LOCAL_ADDR : bytes :: (flowAttrs, tcpBatched))}
+    scheduler
+  =>
+    < netAddr : TransportActor | netAttrs >
+    scheduleByteSeqs(unpack(bytes),
+                     REMOTE_ADDR,
+                     tcpOn(LOCAL_ADDR, makeConnxnHandle(flowAttrs)),
+                     scheduler)
+    if isFwd(flowAttrs, REMOTE_ADDR)
+    [ print "(" T ") Net Actor handled packed TCP output, passing up." ]
+  .
 
   --- Send resp at destination (from local channel endpoint), before transport
   --- is applied.
@@ -113,6 +137,26 @@ mod NETWORK_CONNECTION is
     if {netAttrsLast, advAttrsLast, smsgs, jNext}
       := handleTcpRevTx(netAttrs, advAttrs, msg, j, T)
     [ print "(" T ") Net Actor handled TCP resp send, sending " smsgs ]
+  .
+
+  crl [net-tcp-flush-output]:
+    rCtr(j)
+    < netAddr : TransportActor | netAttrs >
+    < advAddr : Adversary | advAttrs >
+    {T, (to netAddr from netAddr : FlushTcpOutput(connxnHandle))}
+  =>
+    rCtr(jNext)
+    < netAddr : TransportActor | netAttrsLast >
+    < advAddr : Adversary | advAttrsLast >
+    smsgs
+    if connxnAttrs := getConnxn(netAttrs, connxnHandle)
+      /\ (flushFlow, tcpFlushPending) := getFwdFlow(connxnAttrs)
+      /\ {netAttrsLast, advAttrsLast, smsgs, jNext}
+          := releaseTcpOutput(setConnxn(netAttrs, setFwdFlow(connxnAttrs, flushFlow)),
+                              advAttrs,
+                              connxnHandle,
+                              j,
+                              T)
   .
 
   --- flowAttrs carries connection identity; handleAckTimeout takes NetAttrs.

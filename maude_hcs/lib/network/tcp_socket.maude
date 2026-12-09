@@ -46,11 +46,12 @@ mod CONNXN is
   op nilConnxnHandle : -> ConnxnHandle .
 
   --- ConnxnAttrs: identity, DNS readiness and the two flows.
-  op dstAddr:_      : Address -> Attribute [ctor] .
-  op srcAddr:_      : Address -> Attribute [ctor] .
-  op persist:_      : Bool    -> Attribute [ctor] .
-  op connxnId:_     : Nat     -> Attribute [ctor] .
-  op connxnReady:_  : Bool    -> Attribute [ctor] .
+  op dstAddr:_        : Address -> Attribute [ctor] .
+  op srcAddr:_        : Address -> Attribute [ctor] .
+  op persist:_        : Bool    -> Attribute [ctor] .
+  op connxnId:_       : Nat     -> Attribute [ctor] .
+  op connxnReady:_    : Bool    -> Attribute [ctor] .
+  op tcpBatchDelay:_  : Float   -> Attribute [ctor] .
   --- Each flow is a separate AttributeSet inside ConnxnAttrs.
   op fwdFlow:_      : AttributeSet -> Attribute [ctor] .
   op revFlow:_      : AttributeSet -> Attribute [ctor] .
@@ -89,32 +90,32 @@ mod CONNXN is
   [owise print "Error: No connection info."]
   .
 
-  --- Create a new connection from a Message, with an ID.
-  --- Return the connection attributes.
-  --- A connection is a connectionCount (for eph connxs), Id (for persist), DST
-  --- and SRC addrs.
-  --- Create connection attributes with empty flows and connxnReady false.
-  ---                 DST     SRC     Persist?  ID  -> ConnxnAttrs
-  op makeNewConnxn :  Address Address Bool      Nat -> AttributeSet .
+  --- Build a connection from its endpoints and ID, or from an existing handle.
+  --- The ID is connectionCount for ephemeral connections and the supplied ID
+  --- for persistent connections. The result has empty flows and connxnReady false.
+  --- The delay is in seconds. A zero delay disables batching.
+  op makeNewConnxn : Address Address Bool Nat   -> AttributeSet .
+  op makeNewConnxn : ConnxnHandle               -> AttributeSet .
+  op makeNewConnxn : ConnxnHandle Float         -> AttributeSet .
+  op DEFAULT-TCP-BATCH-DELAY : -> Float .
+  eq DEFAULT-TCP-BATCH-DELAY = 0.0001 .
+
   eq makeNewConnxn(REMOTE:Address, LOCAL:Address, PERSIST:Bool, CONNXN_ID:Nat)
+    = makeNewConnxn(makeConnxnHandle(REMOTE:Address, LOCAL:Address, PERSIST:Bool, CONNXN_ID:Nat))
+  .
+  eq makeNewConnxn(CONNXN_HANDLE) = makeNewConnxn(CONNXN_HANDLE, DEFAULT-TCP-BATCH-DELAY) .
+  eq makeNewConnxn(makeConnxnHandle(REMOTE:Address,
+                                    LOCAL:Address, PERSIST:Bool,
+                                    CONNXN_ID:Nat),
+                   DELAY:Float)
     = (dstAddr: REMOTE:Address,
        srcAddr: LOCAL:Address,
        persist: PERSIST:Bool,
        connxnId: CONNXN_ID:Nat,
        connxnReady: false,
+       tcpBatchDelay: DELAY:Float,
        fwdFlow: makeNewFwdFlow,
        revFlow: makeNewRevFlow)
-  .
-  ---                 Handle       -> ConnxnAttrs
-  op makeNewConnxn :  ConnxnHandle -> AttributeSet .
-  eq makeNewConnxn(makeConnxnHandle(REMOTE:Address,
-                                    LOCAL:Address,
-                                    PERSIST:Bool,
-                                    CONNXN_ID:Nat))
-    = makeNewConnxn(REMOTE:Address,
-                    LOCAL:Address,
-                    PERSIST:Bool,
-                    CONNXN_ID:Nat)
   .
 
   ops getSrcAddr getDstAddr : ConnxnHandle -> Address .
@@ -139,6 +140,10 @@ mod CONNXN is
   op isConnxnReady :  AttributeSet -> Bool .
   eq isConnxnReady(attrs, connxnReady: READY:Bool) = READY:Bool .
   eq isConnxnReady(attrs) = false [owise print "Error: No connxnReady."] .
+
+  op getTcpBatchDelay : AttributeSet -> Float .
+  eq getTcpBatchDelay(attrs, tcpBatchDelay: DELAY:Float) = DELAY:Float .
+  eq getTcpBatchDelay(attrs) = DEFAULT-TCP-BATCH-DELAY [owise] .
 
   ---             FlowAttrs    -> Bool
   op isFlowBusy : AttributeSet -> Bool .
