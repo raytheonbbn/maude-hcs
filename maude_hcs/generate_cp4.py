@@ -220,9 +220,13 @@ def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[
     addresses.update(endpoints)
     addresses.update({"transportAddr", "observerAddr", "dnsAddr"})
     policy = ["mod CP4-NETWORK-POLICY is", "  inc TRANSPORT .", "  inc CP4-ADDRESSES .",
-              "  var CP4CONNECTIONID : Nat ."]
+              "  vars CP4CONNECTIONID : Nat ."]
     for addr in endpoints:
         policy.append(f"  eq transport({addr}, CP4CONNECTIONID) = tcppersist({addr}, CP4CONNECTIONID) .")
+    udp_destinations = dict.fromkeys(right for channel in channels
+                                     for _, right, _, _ in channel.network_links)
+    for address in udp_destinations:
+        policy.append(f"  eq transport({address}) = udp({address}) .")
     policy.append("endm")
     equations = []
     links = []
