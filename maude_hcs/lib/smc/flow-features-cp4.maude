@@ -103,6 +103,7 @@ mod FLOW-FEATURES-CP4 is
   --- No selected packets means zero flow/packet/byte counts and no samples.
   --- The new connection rate is independent: initiation uses Ts, packets use vp time.
   sorts ChannelAggregateStats FlowSamplesField ChannelWindowResult .
+  subsort FlowSamplesField < ChannelWindowResult .
 
   op aggregateStats : Nat Float Nat Nat -> ChannelAggregateStats [ctor] .
 
@@ -489,6 +490,10 @@ mod FLOW-FEATURES-CP4 is
   ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
     invalidChannelWindow(Tstart, Tend) if Tend <= Tstart .
   ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
+    flowSamples(collectSamples(vp, ChannelLabel, Flows, Tstart, Tend))
+    if Tend > Tstart .
+***(
+    --- remove aggregateStats computation
     makeHCSFlowInfo(
       Samples,
       sumSampleTrafficCounts(Samples),
@@ -496,6 +501,7 @@ mod FLOW-FEATURES-CP4 is
       _-_(Tend, Tstart))
     if Tend > Tstart
     /\ Samples := collectSamples(vp, ChannelLabel, Flows, Tstart, Tend) .
+)
 
   --- getHCSFlowInfo is the public entry point: vp, channel label, full FlowMap,
   --- Tstart, Tend. The scenario supplies channel membership and visibility.
