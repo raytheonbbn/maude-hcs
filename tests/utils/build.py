@@ -25,7 +25,7 @@ sload ./test.maude
 sload {GLOBALS.LIB_DIR}/test-utils/test-utils.maude
 
 mod TEST-ENV is
-  inc TEST .
+  inc HCS_TEST .
   inc TEST-UTILS .
 endm
 """

@@ -483,7 +483,7 @@ def generate_experiment(
                   f"sload {quoted(model['generated_file'])}"]
     lines += ["", "--- Endpoint addresses.", "mod CP4-ADDRESSES is", "  inc ADDRESS .",
               "  ops " + " ".join(sorted(addresses)) + " : -> Address .", "endm", "",
-              "--- Network transport policy.", *policy, "", "mod TEST is"]
+              "--- Network transport policy.", *policy, "", "mod HCS_TEST is"]
     lines += [f"  inc {module} ." for module in dict.fromkeys(modules)]
     lines += ["", "  --- Timing and protocol parameters.",
               "  eq noiseMin(msg:Msg) = 0.0 .", "  eq noiseMax(msg:Msg) = 0.00001 .",
