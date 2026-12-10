@@ -482,8 +482,12 @@ def generate_experiment(
         lines += [f"--- {model['kind']} user model from {quoted(model['source'])}.",
                   f"sload {quoted(model['generated_file'])}"]
     lines += ["", "--- Endpoint addresses.", "mod CP4-ADDRESSES is", "  inc ADDRESS .",
-              "  ops " + " ".join(sorted(addresses)) + " : -> Address .", "endm", "",
-              "--- Network transport policy.", *policy, "", "mod TEST is"]
+              "  ops " + " ".join(sorted(addresses)) + " : -> Address .", 
+              "  op allClientsAddr : -> AddrList .",
+              "  eq allClientsAddr = ",
+              "  " + " ; \n  ".join(sorted(addresses)) + " .",
+              "endm", "",
+              "--- Network transport policy.", *policy, "", "mod HCS_TEST is"]
     lines += [f"  inc {module} ." for module in dict.fromkeys(modules)]
     lines += ["", "  --- Timing and protocol parameters.",
               "  eq noiseMin(msg:Msg) = 0.0 .", "  eq noiseMax(msg:Msg) = 0.00001 .",

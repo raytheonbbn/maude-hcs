@@ -22,7 +22,7 @@ from maude_hcs.lib import GLOBALS
 from .generate_quatex import Config, QueryGroup, write_all_queries_to_file
 
 IMAGE_SIZE = 190000
-smc_mod_name = "TEST"
+smc_mod_name = "HCS_TEST"
 MAX_BL_SIZE = 10000.0 # max list size
   
 # Define the features as a list of strings to make them easily reusable and modifiable
@@ -329,7 +329,7 @@ def gen_addresses_file(hcs_nodes, tgen_instances, net_id_map, scenario_name, not
     L("--- cl[N] refers to the NetId of the client network N")
     L("")
     
-    mod_name = "TEST"
+    mod_name = "HCS_TEST"
     L(f"mod {mod_name}-ADDRESSES is")
     L("  inc STRUCTURED-ADDRESSES .")
     L("")
@@ -754,7 +754,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L(f"sload {GLOBALS.LIB_DIR}/smc-baseline/baseline-actor")
     L("")
 
-    mod_name = "TEST"
+    mod_name = "HCS_TEST"
     emit_transport_module(L, mod_name, hcs_nodes, tgen_instances, transport_mode)
     emit_dns_policy_module(L, mod_name, hcs_nodes, tgen_instances)
     L(f"mod {mod_name} is")
@@ -1679,7 +1679,7 @@ def gen_baselineEq(scenario_name):
     L("")
     L("")
     
-    mod_name = "TEST"
+    mod_name = "HCS_TEST"
     suffix = "BASELINE-EQ"
     L(f"mod {mod_name}-{suffix} is")    
     L("  inc SMC-BASELINE-SHARED .")
@@ -1696,67 +1696,10 @@ def gen_baselineEq(scenario_name):
 def gen_baselineOrRun_file(scenario_name, isBaseline=True, perf=False, baseline_time=None, run_time=None, feature=None, vpt=None):
     lines = []
     L = lines.append
-
-    assert (baseline_time is not None) or (run_time is not None)
-
-    prefix = ""
-    if feature and vpt:
-        # we are generating baselines insside <out_dir>/baselines so we need ../ in paths
-        prefix = "../"
     
-    L(f"sload {prefix}TEST")
-    L(f"sload {prefix}{GLOBALS.LIB_DIR}/smc/smc_cp3-refactored")
-    if not perf:
-        L("")
-        if not isBaseline:
-            eqSuffix = ""
-            L(f"sload test-baseline-eq{eqSuffix}")    
-        L("")
-    
-    mod_name = "TEST"  
-    # suffix = "-BASELINE" if isBaseline else ""
-    suffix = "" # Changing the module name breaks SMC
-    if feature and vpt:
-        mod_name_ext = f"{smc_mod_name}{suffix}-{feature.upper()}-{vpt.upper().replace("[","").replace("]","")}".replace("_", "-")
-        L(f"mod {mod_name_ext} is")
-    else:
-        L(f"mod {smc_mod_name}{suffix} is")
-    L(f"  inc {mod_name} .  ") 
-    L("  inc SMC_CP3 . ")
-    if not perf:
-        if not isBaseline:
-            L(f"  inc {mod_name}-BASELINE-EQ . ")
-        L("  ")
-
-    if baseline_time is not None and isBaseline:
-        L(f"eq slimit = {baseline_time:.1f} .")
-    else:
-        L(f"eq slimit = {run_time:.1f} .")
-    
-    if not perf:
-        if feature and vpt:
-            L("")
-            L(f"  eq Vpts = {vpt} .")
-            L(f"  eq ObsFs = {feature} .")
-            
-        L("")
-        if not isBaseline:
-            L(f"  eq ksWindowDelay = hcsDelay .") # only in the run file
-        if isBaseline:
-            L("  eq hcsDelay = slimit + slimit .  --- prevent hcs from starting")
-            L("")
-            L(" eq finalize(c:Config) = addK2Blist(c:Config,false) .")
-        else:
-            L(" eq finalize(c:Config) = mvKs2Adv(c:Config,true) .")
-        L("")
-    L("endm")
-    L("")
-    # if isBaseline:
-    #     L("rew run({0.0 | nil} initState(counter) [tgenDelay, (to baseLineAddr from baseLineAddr : initBase),0], slimit) .")
-    #     L("q")
-    # else:
-        # L("---rew initConfig .")
-        # L("---q")
+    L(f"sload \"test.maude\"")
+    L(f"rewrite initConfig .")
+    L("quit")
     
     return "\n".join(lines)
 
@@ -1904,7 +1847,7 @@ def generate(args: argparse.Namespace):
     logger.info("Clients: %s", all_clients)
 
     qgroup = QueryGroup.ALL
-    if args.perf: qgroup = QueryGroup.PERFORMANCE
+    if args.perf: qgroup = QueryGroup.PERFORMANCE & (~QueryGroup.AVAILABILITY)
     if args.confidentiality: qgroup = QueryGroup.CONFIDENTIALITY
 
     # Write queries to chosen quatex file path
