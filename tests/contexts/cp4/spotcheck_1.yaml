@@ -1,0 +1,375 @@
+env: pwnd_cp4_ref_arch_config_20261207104025
+
+conversation_duration: 900
+max_start_delay: 90
+one_way_availability: 30
+analysis_window_size: 300
+input_seed: 1234
+
+################################################################################
+# Network
+################################################################################
+
+network:
+
+  client_net_1:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 30
+      downstream:
+        latency_ms: 30
+
+  client_net_2:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 25
+      downstream:
+        latency_ms: 25
+
+  client_net_3:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 10
+      downstream:
+        latency_ms: 10
+
+  client_net_4:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 15
+      downstream:
+        latency_ms: 15
+
+  client_net_5:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 20
+      downstream:
+        latency_ms: 20
+  
+  client_net_6:
+    nat: false
+    network: client
+    params:
+      upstream:
+        latency_ms: 25
+      downstream:
+        latency_ms: 25
+
+  server_net_1:
+    network: server
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  server_net_2:
+    network: server
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  server_net_3:
+    network: server
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  server_net_4:
+    network: server
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  tgen_server_net:
+    network: tgen_server
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  minio_net:
+    network: minio
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  mastodon_net:
+    network: mastodon
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+  dns_net:
+    network: dns
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+  
+  router_net:
+    network: router
+    params:
+      upstream:
+        latency_ms: 5
+      downstream:
+        latency_ms: 5
+
+################################################################################
+# IRC Server Nodes
+################################################################################
+
+irc_servers:
+
+  servers:
+
+    irc_server_1:
+      network: server_net_1
+      client_channels:
+        mastodon:
+          user_model: "server_mastodon_bidi.json"
+          hashtag_send: "server1_client1"
+          hashtag_recv: "client1_server1"
+
+    irc_server_2:
+      network: server_net_2
+      client_channels:
+        iodine:
+          max_query_length: 102
+          max_response_size: 202
+
+    irc_server_3:
+      network: server_net_3
+      client_channels:
+        obfs:
+          iat_mode: 0
+
+    irc_server_4:
+      network: server_net_4
+      client_channels:
+        racetunnel: {}
+
+  topology:
+
+    - server_a: irc_server_1
+      server_b: irc_server_2
+      channel: obfs
+      config:
+        iat_mode: 0
+
+    - server_a: irc_server_1
+      server_b: irc_server_3
+      channel: skyhook
+      config:
+        user_model_client: "skyhook_client_scenario_1.json"
+        user_model_server: "skyhook_server_scenario_1.json"
+        fetch_bucket: "apple"
+        fetch_uuid: "bird"
+        post_bucket: "apple"
+        post_uuid: "goat"
+
+
+    - server_a: irc_server_2
+      server_b: irc_server_4
+      channel: skyhook
+      config:
+        user_model_client: "skyhook_client_scenario_1.json"
+        user_model_server: "skyhook_server_scenario_1.json"
+        fetch_bucket: "cherry"
+        fetch_uuid: "duck"
+        post_bucket: "cherry"
+        post_uuid: "frog"
+
+################################################################################
+# IRC Client Nodes
+################################################################################
+
+nodes:
+
+  node_type_irc12: # alice 1
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: mastodon
+        vars:
+          client:
+            user_model: "client_mastodon_bidi.json"
+        server: irc_server_1
+
+      backup:
+        direction: bidirectional
+        channel: iodine
+        server: irc_server_2
+
+    client_per_network:
+      client_net_1:
+        quantity: 1
+        profiles:
+          irc_13: 1
+
+  node_type_irc23: # alice 2
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: iodine
+        server: irc_server_2
+
+      backup:
+        direction: bidirectional
+        channel: obfs
+        server: irc_server_3
+
+    client_per_network:
+      client_net_2:
+        quantity: 1
+        profiles:
+          irc_13: 1
+
+  node_type_irc42: # alice 3
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: racetunnel
+        server: irc_server_4
+
+      backup:
+        direction: bidirectional
+        channel: iodine
+        server: irc_server_2
+
+    client_per_network:
+      client_net_3:
+        quantity: 1
+        profiles:
+          irc_13: 1.0
+
+  node_type_irc31: # alice 4
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: obfs
+        server: irc_server_3
+
+      backup:
+        direction: bidirectional
+        channel: mastodon
+        vars:
+          client:
+            user_model: "client_mastodon_bidi.json"
+        server: irc_server_1
+
+    client_per_network:
+      client_net_4:
+        quantity: 1
+        profiles:
+          irc_13: 1
+
+  node_type_irc14: # alice 5
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: mastodon
+        vars:
+          client:
+            user_model: "client_mastodon_bidi.json"
+        server: irc_server_1
+
+      backup:
+        direction: bidirectional
+        channel: racetunnel
+        server: irc_server_4
+
+    client_per_network:
+      client_net_5:
+        quantity: 1
+        profiles:
+          irc_13: 1.0
+  
+  node_type_irc13: # alice 6
+
+    channel_config:
+
+      primary:
+        direction: bidirectional
+        channel: mastodon
+        vars:
+          client:
+            user_model: "client_mastodon_bidi.json"
+        server: irc_server_1
+
+      backup:
+        direction: bidirectional
+        channel: obfs
+        server: irc_server_3
+
+    client_per_network:
+      client_net_6:
+        quantity: 1
+        profiles:
+          irc_13: 1.0
+
+
+mapping:
+
+  irc12:
+    placement: 1
+
+  irc23:
+    placement: 2
+
+  irc42:
+    placement: 3
+
+  irc31:
+    placement: 4
+
+  irc14:
+    placement: 5
+
+  irc13:
+    placement: 6
+
+################################################################################
+# TGEN
+################################################################################
+tgen: {}
+
+
+################################################################################
+# Adversary
+################################################################################
+
+adversary: {}
