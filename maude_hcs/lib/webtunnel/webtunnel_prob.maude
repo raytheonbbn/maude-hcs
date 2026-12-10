@@ -231,9 +231,12 @@ mod WEBTUNNEL is
     smsgs
   if REGISTERED_ADDR := getIrcClientAddr(attrs)
     /\ forward:Bool := isKnownWtClient(REGISTERED_ADDR, WT_CLIENT_ADDR)
+    /\ forward:Msg := (to getIrcServerAddr(attrs) from THIS_ADDR : IRC_MSG)
     /\ {smsgs, j1} := (if forward:Bool
-                        then scheduleSendMsgs((to getIrcServerAddr(attrs) from THIS_ADDR : IRC_MSG),
-                                              j)
+                        then (if getConnxnHandle(WT_CLIENT_ADDR) =/= nilConnxnHandle
+                                then {[0.0, forward:Msg, 0], j}
+                                else scheduleSendMsgs(forward:Msg, j)
+                              fi)
                         else {null, j}
                       fi)
   [ print "(" T ") WtServerProxy " THIS_ADDR " forwarding " IRC_MSG
