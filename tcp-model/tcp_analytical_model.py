@@ -106,12 +106,113 @@ BUFFER_CAPACITY = 1000            # Physical limit where tail-drop loss occurs
 
 # ─────────────────────── TCP Parameters ───────────────────────
 
-IW         = 10
-RTO_MIN    = 0.2
-DELACK_MIN = 0.040                # Linux TCP_DELACK_MIN (40ms delayed ACK timer)
-CUBIC_C    = 0.4
-CUBIC_B    = 0.7
-RACK_FRAC  = 0.25
+IW                = 10
+RTO_MIN           = 0.2
+DELACK_MIN         = 0.040        # Linux TCP_DELACK_MIN (40ms delayed ACK timer)
+TCP_MAX_QUICKACKS  = 16           # Linux include/net/tcp.h TCP_MAX_QUICKACKS
+RCV_GROW_START_SEG = 72           # Segment index where tcp_rcv_space_adjust expands sk_rcvbuf
+RCV_GROW_END_SEG   = 264          # Segment index where rcv_ssthresh reaches autotuned tcp_space ceiling
+CUBIC_C           = 0.4
+CUBIC_B           = 0.7
+RACK_FRAC         = 0.25
+
+TCP_HEADER_BYTES  = 32
+IP_HEADER_BYTES   = 20
+HEADER_BYTES      = IP_HEADER_BYTES + TCP_HEADER_BYTES  # 52B
+MTU_SIZE_BYTES    = 1500
+MSS_SIZE_BYTES    = MTU_SIZE_BYTES - HEADER_BYTES       # 1448B
+
+
+def hs_times(ow_offset: float, is_new: bool = True) -> np.ndarray:
+    """
+    Returns the 5 forward (Client -> Server) TCP + TLS handshake timestamps for new connections:
+      1. SYN                   sent at t = 0.0
+      2. ACK (TCP 3-way HS)    sent at t = 1.0 * RTT (2 * OWD)
+      3. TLS Client Hello      sent at t = 1.0 * RTT (2 * OWD)
+      4. ACK (TLS HS)          sent at t = 2.0 * RTT (4 * OWD)
+      5. TLS Change Cipher     sent at t = 2.0 * RTT (4 * OWD)
+    """
+    if not is_new:
+        return np.empty(0, dtype=float)
+    return np.array([
+        ow_offset,
+        2.0 * OWD + ow_offset,
+        2.0 * OWD + ow_offset,
+        4.0 * OWD + ow_offset,
+        4.0 * OWD + ow_offset,
+    ], dtype=float)
+
+
+def hs_ack_times(ow_offset: float, is_new: bool = True) -> np.ndarray:
+    """
+    Returns the 4 reverse (Server -> Client) TCP + TLS handshake timestamps for new connections:
+      1. SYN-ACK               departing Server at t = 1.0 * OWD (0.5 * RTT)
+      2. ACK (TLS ClientHello) departing Server at t = 3.0 * OWD (1.5 * RTT)
+      3. TLS Server Hello      departing Server at t = 3.0 * OWD (1.5 * RTT)
+      4. ACK (TLS ChangeCipher) departing Server at t = 5.0 * OWD (2.5 * RTT)
+    """
+    if not is_new:
+        return np.empty(0, dtype=float)
+    return np.array([
+        1.0 * OWD + ow_offset,
+        3.0 * OWD + ow_offset,
+        3.0 * OWD + ow_offset,
+        5.0 * OWD + ow_offset,
+    ], dtype=float)
+
+
+def hs_sizes(is_new: bool = True) -> list[int]:
+    """Returns the 5 forward handshake packet sizes in bytes: [52, 52, 1500, 52, 1500]."""
+    if not is_new:
+        return []
+    return [
+        HEADER_BYTES,
+        HEADER_BYTES,
+        MTU_SIZE_BYTES,
+        HEADER_BYTES,
+        MTU_SIZE_BYTES,
+    ]
+
+
+def hs_ack_sizes(is_new: bool = True) -> list[int]:
+    """Returns the 4 reverse handshake packet sizes in bytes: [52, 52, 1500, 52]."""
+    if not is_new:
+        return []
+    return [
+        HEADER_BYTES,
+        HEADER_BYTES,
+        MTU_SIZE_BYTES,
+        HEADER_BYTES,
+    ]
+
+
+def tcp_delivery_sizes(msg_size: int, delivery_times=None, ack_times=None, is_new: bool | None = None):
+    """
+    Computes wire packet sizes (including 52B IP+TCP headers) for forward and reverse timelines.
+    When ack_times is omitted, returns the forward data size list (including forward handshake
+    sizes when is_new=True). When ack_times is provided, returns (data_sizes, ack_sizes).
+    """
+    if isinstance(msg_size, bool) or not isinstance(msg_size, int) or msg_size <= 0:
+        raise ValueError("msg_size must be a positive integer")
+    num_original_segments = (msg_size + MSS_SIZE_BYTES - 1) // MSS_SIZE_BYTES
+    if is_new is None:
+        if delivery_times is not None:
+            is_new = len(delivery_times) > num_original_segments
+        else:
+            is_new = True
+    last_payload_bytes = msg_size - (num_original_segments - 1) * MSS_SIZE_BYTES
+    last_pkt_size_bytes = last_payload_bytes + HEADER_BYTES
+    data_sizes = (
+        hs_sizes(bool(is_new))
+        + [MTU_SIZE_BYTES] * max(0, num_original_segments - 1)
+        + [last_pkt_size_bytes]
+    )
+    if ack_times is None:
+        return data_sizes
+    hs_rev = hs_ack_sizes(bool(is_new))
+    num_data_acks = max(0, len(ack_times) - len(hs_rev))
+    ack_sizes = hs_rev + [HEADER_BYTES] * num_data_acks
+    return data_sizes, ack_sizes
 
 
 def _tlp_pto(flight_size: int) -> float:
@@ -148,15 +249,16 @@ def _cubic_w(t, w_max):
     return max(1.0, CUBIC_C * (t - K) ** 3 + w_max)
 
 class TcpState:
-    """Encapsulates TCP congestion state across connection transfers."""
+    """Encapsulates TCP congestion and receiver quickack state across connection transfers."""
     def __init__(self, cwnd=10.0, w_max=None, t_since=0.0, in_slow_start=True,
-                 last_send_time=None, last_ack_time=None):
+                 last_send_time=None, last_ack_time=None, quickacks_left=None):
         self.cwnd = float(cwnd)
         self.w_max = float(w_max if w_max is not None else (self.cwnd / CUBIC_B))
         self.t_since = float(t_since)
         self.in_slow_start = bool(in_slow_start)
         self.last_send_time = last_send_time
         self.last_ack_time = last_ack_time
+        self.quickacks_left = quickacks_left
 
     def __repr__(self):
         return (f"TcpState(cwnd={self.cwnd:.6f}, w_max={self.w_max:.6f}, "
@@ -168,46 +270,164 @@ def init_tcp_state():
 
 # ─────────────────────── Timeline Generation ───────────────────────
 
-def _compute_delayed_ack_times(times_dest, max_k):
+def _compute_delayed_ack_times(times_dest, max_k, *, is_new=True, state=None, start_time=0.0, flts=None, ss_max_k=None):
     """
-    Computes expected ACK arrival times at the IXP and the Sender under Linux Delayed ACKs.
+    Computes expected ACK arrival times at the IXP and the Sender under Linux QuickACK,
+    Delayed ACKs, and reverse-path ACK loss (net/ipv4/tcp_input.c & net/ipv4/tcp_output.c).
 
-    In Linux TCP (net/ipv4/tcp_input.c):
-      - When an unacknowledged segment k arrives at times_dest[k], the receiver arms
-        the delayed ACK timer for times_dest[k] + DELACK_MIN (40ms).
-      - If a 2nd segment (k + 1) arrives before the delayed ACK timer expires
-        (times_dest[k + 1] <= times_dest[k] + DELACK_MIN), the receiver immediately
-        emits one cumulative ACK at t_ack_depart = max(times_dest[k], times_dest[k + 1])
-        (recorded at index k + 1, leaving index k as NaN), and advances by 2 segments.
-      - Otherwise (if k is the final segment or the next segment arrives after the
-        delayed ACK timer expires), the timer fires at t_ack_depart = times_dest[k] + DELACK_MIN,
-        emitting an ACK at index k, and advances by 1 segment.
-      - Once generated at the destination at t_ack_depart:
-          ack_times_ixp    = t_ack_depart + OWD2
-          ack_times_sender = t_ack_depart + OWD
+    In Linux TCP:
+      - On the first data segment of a new connection (icsk_ack.ato == 0 in
+        tcp_event_data_recv), tcp_incr_quickack(sk, TCP_MAX_QUICKACKS) initializes
+        the quickack budget `quick = TCP_MAX_QUICKACKS` (16).
+      - On a reused connection (is_new=False), the receiver retains any remaining
+        `quickacks_left` from the prior transfer (defaulting to 0 if already exhausted
+        or unspecified), and replenishes `quick = TCP_MAX_QUICKACKS` if the receiver
+        idle gap since the previous received data segment exceeds RTO_MIN
+        (now - icsk_ack.lrcvtime > icsk_rto in tcp_event_data_recv).
+      - Receive-window autotuning QuickACKs (tcp_rcv_space_adjust & tcp_grow_window):
+        Receiver window growth is independent of the sender's slow-start state;
+        Linux also permits growth for SACK-enabled out-of-order arrivals.
+        This approximation uses a segment range (RCV_GROW_START_SEG through
+        RCV_GROW_END_SEG) and a loss-survival discount to estimate the growth
+        interval. The discount remains a heuristic, not a Linux first-loss rule.
+        During that interval, `icsk_ack.quick |= 1` forces immediate QuickACKs.
+        ss_max_k is retained for caller compatibility but does not gate growth.
+      - In __tcp_ack_snd_check, each arriving segment triggers an immediate cumulative
+        ACK if either:
+          1. `quick > 0` (tcp_in_quickack_mode), or
+          2. at least 2 full-sized segments are unacknowledged (`pending >= 2`).
+      - Otherwise (`quick == 0` and `pending == 1`), the receiver arms the delayed ACK
+        timer for `t_k + DELACK_MIN` (40ms). If the next segment arrives before that
+        deadline, both segments are cumulatively ACKed upon the 2nd segment's arrival;
+        if not (or at the end of the transfer), the timer fires at `t_k + DELACK_MIN`.
+      - Every emitted ACK calls tcp_event_ack_sent -> tcp_dec_quickack_mode(sk, 1),
+        decrementing `quick = max(0, quick - 1)`.
+      - Reverse-path ACK loss:
+          * When an emitted ACK is dropped on the reverse path (prob p2 before IXP,
+            p_e2e before Sender), it is cumulatively covered by subsequent surviving
+            ACKs (even across flight boundaries) or repaired via the sender's Tail
+            Loss Probe (TLP), whichever completes first.
     """
     ack_times_ixp    = np.full(max_k + 1, np.nan)
     ack_times_sender = np.full(max_k + 1, np.nan)
+    ack_depart       = np.full(max_k + 1, np.nan)
     ack_times_ixp[0]    = 0.0
     ack_times_sender[0] = 0.0
 
-    k = 1
-    while k <= max_k and np.isfinite(times_dest[k]):
-        t_k = float(times_dest[k])
-        if k + 1 <= max_k and np.isfinite(times_dest[k + 1]) and float(times_dest[k + 1]) <= t_k + DELACK_MIN:
-            # 2nd segment arrives before delayed ACK timer expires -> immediate cumulative ACK
-            t_ack_depart = max(t_k, float(times_dest[k + 1]))
-            ack_times_ixp[k + 1]    = t_ack_depart + OWD2
-            ack_times_sender[k + 1] = t_ack_depart + OWD
-            k += 2
+    if is_new:
+        quick = TCP_MAX_QUICKACKS
+        prev_t = None
+    else:
+        quick = (int(state.quickacks_left)
+                 if state is not None and getattr(state, 'quickacks_left', None) is not None
+                 else 0)
+        if (state is not None and state.last_send_time is not None
+                and state.last_ack_time is not None and start_time >= state.last_ack_time):
+            prev_t = (float(state.last_send_time) + OWD) - float(start_time)
         else:
-            # Delayed ACK timer expires before any next segment arrives
-            t_ack_depart = t_k + DELACK_MIN
-            ack_times_ixp[k]    = t_ack_depart + OWD2
-            ack_times_sender[k] = t_ack_depart + OWD
-            k += 1
+            prev_t = None
 
-    return ack_times_ixp, ack_times_sender
+    # Receiver growth must not be clipped by sender congestion state.
+    # Keep the existing segment/loss heuristic pending a receiver-buffer model.
+    grow_limit = RCV_GROW_END_SEG
+    if grow_limit <= RCV_GROW_START_SEG:
+        rcv_grow_end = RCV_GROW_START_SEG
+    elif _path.drop_prob <= 1e-10:
+        rcv_grow_end = grow_limit
+    else:
+        p_surv = 1.0 - _path.drop_prob
+        expected_grow = sum(
+            p_surv ** (j - RCV_GROW_START_SEG)
+            for j in range(RCV_GROW_START_SEG + 1, grow_limit + 1)
+        )
+        # Round to an even number of segments so delayed-ACK pairing stays aligned
+        rcv_grow_end = RCV_GROW_START_SEG + 2 * int(round(expected_grow / 2.0))
+
+    pending = 0
+    deadline = None
+    last_k = 0
+    running_t = 0.0
+
+    for k in range(1, max_k + 1):
+        if not np.isfinite(times_dest[k]):
+            break
+        t_k = max(running_t, float(times_dest[k]))
+        running_t = t_k
+
+        # If a pending delayed ACK timer expired before segment k arrived, emit it first
+        if pending > 0 and deadline < t_k:
+            ack_depart[last_k] = deadline
+            quick = max(0, quick - 1)
+            pending = 0
+            deadline = None
+
+        # tcp_event_data_recv: replenish quickacks if intra-transfer receive gap > RTO_MIN
+        if prev_t is not None and (t_k - prev_t) > RTO_MIN:
+            quick = TCP_MAX_QUICKACKS
+        prev_t = t_k
+
+        # Approximate tcp_grow_window's QuickACK request while receiver window
+        # space grows; this does not depend on the sender's slow-start state.
+        if RCV_GROW_START_SEG < k <= rcv_grow_end:
+            quick = max(quick, 1)
+
+        if pending == 0:
+            deadline = t_k + DELACK_MIN
+        pending += 1
+        last_k = k
+
+        # __tcp_ack_snd_check: immediate ACK if in quickack mode or >= 2 segments pending
+        if quick > 0 or pending >= 2:
+            ack_depart[k] = t_k
+            quick = max(0, quick - 1)
+            pending = 0
+            deadline = None
+        elif t_k >= deadline:
+            ack_depart[k] = deadline
+            quick = max(0, quick - 1)
+            pending = 0
+            deadline = None
+
+    if pending > 0:
+        ack_depart[last_k] = deadline
+        quick = max(0, quick - 1)
+
+    # Apply reverse-path propagation and reverse-path ACK loss recovery
+    is_none = _path.drop_prob <= 1e-10
+    p_rev_ixp = 0.0 if is_none else _link2.drop_prob
+    p_rev_snd = 0.0 if is_none else _path.drop_prob
+    p_probe_ok = (1.0 - p_rev_snd) ** 2
+    p_probe_fail = 1.0 - p_probe_ok
+
+    emitted_ks = [k for k in range(1, max_k + 1) if np.isfinite(ack_depart[k])]
+    if emitted_ks:
+        eff_dep_ixp = np.zeros(len(emitted_ks), dtype=float)
+        eff_dep_snd = np.zeros(len(emitted_ks), dtype=float)
+
+        for idx in range(len(emitted_ks) - 1, -1, -1):
+            k = emitted_ks[idx]
+            t_dep = float(ack_depart[k])
+            if flts is not None and flts[k] > 0:
+                flt_id = flts[k]
+                flt_size = int(np.sum(flts[1:max_k + 1] == flt_id))
+            else:
+                flt_size = 2 if idx > 0 else 1
+            pto_ack = _tlp_pto(max(1, flt_size))
+            t_tlp_rec = t_dep + pto_ack + p_probe_ok * RTT + p_probe_fail * RTO_MIN
+
+            if idx == len(emitted_ks) - 1:
+                rec_dep_ixp = t_tlp_rec
+                rec_dep_snd = t_tlp_rec
+            else:
+                rec_dep_ixp = min(eff_dep_ixp[idx + 1], t_tlp_rec)
+                rec_dep_snd = min(eff_dep_snd[idx + 1], t_tlp_rec)
+
+            eff_dep_ixp[idx] = (1.0 - p_rev_ixp) * t_dep + p_rev_ixp * rec_dep_ixp
+            eff_dep_snd[idx] = (1.0 - p_rev_snd) * t_dep + p_rev_snd * rec_dep_snd
+            ack_times_ixp[k]    = eff_dep_ixp[idx] + OWD2
+            ack_times_sender[k] = eff_dep_snd[idx] + OWD
+
+    return ack_times_ixp, ack_times_sender, quick
 
 
 def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
@@ -253,15 +473,14 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
                 while idle > RTO_MIN and cwnd > float(IW):
                     cwnd = max(float(IW), float(int(cwnd) // 2))
                     idle -= RTO_MIN
-                in_slow_start = cwnd <= float(IW)
-                if in_slow_start:
-                    cwnd = min(cwnd, float(IW))
-                    t_since = 0.0
+                in_slow_start = True
+                t_since = 0.0
         if in_slow_start:
             W_ss = max(1, int(round(cwnd)))
         else:
             pass
 
+    ss_max_k = 0
     if in_slow_start:
         last_p0 = 1.0
         exited_due_to_loss = False
@@ -286,8 +505,10 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
             dt_rack = (2.0 * RTT + RTT * RACK_FRAC) * (0.5 if is_none else 1.0)
             pto = _tlp_pto(actual_flight_size)
             p_drop = p_l if is_none else _path.drop_prob
-            dt_tlp_single = pto + (1.0 - p_drop) * RTT + p_drop * RTO_MIN
-            dt_tlp_multi = pto + (1.0 - p_drop) * (2.0 * RTT) + p_drop * RTO_MIN
+            p_probe_ok = (1.0 - p_drop) ** 2
+            p_probe_fail = 1.0 - p_probe_ok
+            dt_tlp_single = pto + p_probe_ok * RTT + p_probe_fail * RTO_MIN
+            dt_tlp_multi = pto + p_probe_ok * (2.0 * RTT) + p_probe_fail * RTO_MIN
 
             # Per-segment recovery:
             # If segment i is dropped, there are rem = actual_flight_size - 1 - i subsequent
@@ -295,7 +516,7 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
             # RACK detects the loss after RTT + RTT * RACK_FRAC; if all subsequent segments are
             # also lost (p_drop^rem, including i == actual_flight_size - 1 where rem == 0),
             # recovery waits for the Tail Loss Probe (PTO), falling back to RTO_MIN if the
-            # TLP probe itself is also dropped.
+            # TLP probe or its reverse ACK is also dropped.
             dt_tlp_seg = dt_tlp_single * (0.5 if is_none else 1.0)
 
             for i in range(actual_flight_size):
@@ -308,32 +529,34 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
                     times_ixp[k]  = t + OWD1 + i * SER1 + p_drop * dt_seg_recovery
                     times_dest[k] = t + OWD  + i * SER  + p_drop * dt_seg_recovery
                     flts[k]       = flt
-            seg += window_flight_size
+            seg += actual_flight_size
 
             if is_none:
                 dt = p0 * RTT + p_l * dt_rack
             else:
-                # Flight-level RACK-TLP decomposition:
-                # Use the actual packet count F for recovery probabilities;
-                # p0 above remains the congestion-window statistic.
-                #   1. flight_p0 = (1 - p)^F: zero loss -> RTT
+                # Flight-level RACK-TLP decomposition (including reverse-path ACK loss):
+                #   1. flight_p0 = (1 - p)^F: zero forward loss -> RTT if final ACK survives
+                #      (prob 1 - p), or TLP recovery dt_tlp_single if final ACK is lost (prob p)
                 #   2. p_rack = (1 - p) - (1 - p)^F: interior loss(es), last segment arrives -> RACK
                 #   3. p_tlp_single = (1 - p)^(F - 1) * p: only last segment lost -> TLP probe
-                #      repairs directly in PTO + RTT (prob 1 - p), or PTO + RTO_MIN if probe dropped
+                #      repairs directly in PTO + RTT (prob (1 - p)^2), or PTO + RTO_MIN if probe/ACK dropped
                 #   4. p_tlp_multi = p - p_tlp_single: last segment + earlier segment(s) lost ->
-                #      TLP probe SACK triggers RACK recovery in PTO + 2*RTT (prob 1 - p), or PTO + RTO_MIN
+                #      TLP probe SACK triggers RACK recovery in PTO + 2*RTT (prob (1 - p)^2), or PTO + RTO_MIN
                 flight_p0 = (1.0 - p_drop) ** actual_flight_size
+                dt_zero_fwd = (1.0 - p_drop) * RTT + p_drop * dt_tlp_single
                 p_rack = max(0.0, (1.0 - p_drop) - flight_p0)
                 p_tlp_single = ((1.0 - p_drop) ** max(0, actual_flight_size - 1)) * p_drop
                 p_tlp_multi = max(0.0, p_drop - p_tlp_single)
-                dt = (flight_p0 * RTT
+                dt = (flight_p0 * dt_zero_fwd
                       + p_rack * dt_rack
                       + p_tlp_single * dt_tlp_single
                       + p_tlp_multi * dt_tlp_multi)
             t += dt
             flt += 1
 
-            W_next_ss = min(W_ss * 2, LOCAL_MAX_CWND)
+            # RFC 3465 Appropriate Byte Counting: cwnd grows by the number of
+            # segments actually sent and acknowledged in the flight.
+            W_next_ss = min(W_ss + actual_flight_size, LOCAL_MAX_CWND)
             p0_next, _, el_fwd_next, _ = _path.flight_stats_path(W_next_ss)
 
             if el_fwd >= 0.5 or el_fwd_next >= 0.5 or (seg + W_ss > BUFFER_CAPACITY) or window_flight_size >= LOCAL_MAX_CWND:
@@ -342,10 +565,11 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
                 break
             W_ss = W_next_ss
 
+        ss_max_k = int(seg)
         if exited_due_to_loss:
             in_slow_start = False
             p_l_last = 1.0 - last_p0
-            cwnd = max(2.0, min(last_p0 * float(W_ss * 2) + p_l_last * max(float(W_ss) * CUBIC_B, 2.0), LOCAL_MAX_CWND))
+            cwnd = max(2.0, min(last_p0 * float(W_next_ss) + p_l_last * max(float(W_ss) * CUBIC_B, 2.0), LOCAL_MAX_CWND))
             w_max = min(cwnd / CUBIC_B, LOCAL_MAX_CWND)
             t_since = 0.0
         else:
@@ -386,6 +610,8 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
                 p_rto = pa
             else:
                 p_drop = _path.drop_prob
+                p_probe_ok = (1.0 - p_drop) ** 2
+                p_probe_fail = 1.0 - p_probe_ok
                 # Timing uses the actual flight; window statistics p0/pa
                 # remain unchanged for the congestion update below.
                 pto = _tlp_pto(actual_flight_size)
@@ -393,15 +619,16 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
                 p_rack = max(0.0, (1.0 - p_drop) - flight_p0)
                 p_tlp_single = ((1.0 - p_drop) ** max(0, actual_flight_size - 1)) * p_drop
                 p_tlp_multi = max(0.0, p_drop - p_tlp_single)
-                dt_tlp_single = pto + (1.0 - p_drop) * RTT + p_drop * RTO_MIN
-                dt_tlp_multi = pto + (1.0 - p_drop) * (2.0 * RTT) + p_drop * RTO_MIN
-                E_dt_nominal = (flight_p0 * RTT
+                dt_tlp_single = pto + p_probe_ok * RTT + p_probe_fail * RTO_MIN
+                dt_tlp_multi = pto + p_probe_ok * (2.0 * RTT) + p_probe_fail * RTO_MIN
+                dt_zero_fwd = (1.0 - p_drop) * RTT + p_drop * dt_tlp_single
+                E_dt_nominal = (flight_p0 * dt_zero_fwd
                                 + p_rack * dt_rack
                                 + p_tlp_single * dt_tlp_single
                                 + p_tlp_multi * dt_tlp_multi)
                 # Under RACK-TLP, full RTO reset to cwnd=1 occurs when the entire flight
-                # AND its TLP probe are lost (pa * p_drop)
-                p_rto = pa * p_drop
+                # AND its TLP probe round-trip fail (pa * p_probe_fail)
+                p_rto = pa * p_probe_fail
                 p_fast_or_tlp = max(0.0, (1.0 - p0) - p_rto)
 
             serialized_segments = E_del if is_none else float(actual_flight_size)
@@ -425,14 +652,17 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
             else:
                 t_since += E_dt
 
-            w_reno = cwnd + (1.0 / max(1.0, cwnd))
+            # Flight-aggregated newly ACKed segment credit: a full window
+            # contributes one segment, a partial flight contributes proportionally less.
+            w_reno = cwnd + (actual_flight_size / max(1.0, cwnd))
             w_no   = max(_cubic_w(t_since, w_max), w_reno)
 
             cwnd_next = p0 * w_no + p_fast_or_tlp * (cwnd * CUBIC_B) + p_rto * 1.0
             cwnd = max(2.0, min(cwnd_next, LOCAL_MAX_CWND))
             flt += 1
 
-    ack_times_ixp, ack_times_sender = _compute_delayed_ack_times(times_dest, max_k)
+    ack_times_ixp, ack_times_sender, quickacks_left = _compute_delayed_ack_times(
+        times_dest, max_k, is_new=is_new, state=state, start_time=start_time, flts=flts, ss_max_k=ss_max_k)
 
     valid_dest = times_dest[np.isfinite(times_dest)]
     valid_ack_sender = ack_times_sender[np.isfinite(ack_times_sender)]
@@ -445,7 +675,8 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
         last_ack_time = state.last_ack_time if state is not None else None
     final_state = TcpState(cwnd=cwnd, w_max=w_max, t_since=t_since,
                            in_slow_start=in_slow_start,
-                           last_send_time=last_send_time, last_ack_time=last_ack_time)
+                           last_send_time=last_send_time, last_ack_time=last_ack_time,
+                           quickacks_left=quickacks_left)
     return times_ixp, times_dest, ack_times_ixp, ack_times_sender, flts, total_el, final_state
 
 # ─────────────────────── Public API ───────────────────────
@@ -455,28 +686,34 @@ _cache: dict = {}
 def simulate_transfer(num_segments, is_new=True, state=None, *, start_time):
     """
     Simulates transmission of num_segments, returning
-    (times_ixp, times_dest, ack_times_ixp, ack_times_sender, final_state),
-    where ack_times_ixp and ack_times_sender contain one timestamp per emitted ACK packet.
+    (times_ixp, times_dest, ack_times_ixp, ack_times_sender, final_state).
+    For new connections (is_new=True), prepends the 5 forward handshake packet
+    timestamps to times_ixp/times_dest and the 4 reverse handshake packet
+    timestamps to ack_times_ixp/ack_times_sender.
     """
     t_ixp, t_dest, ack_ixp, ack_sender, _, _, final_state = _build_timeline(
         num_segments, is_new=is_new, state=state, start_time=start_time)
     ack_ixp_slice = ack_ixp[1:num_segments + 1]
     ack_sender_slice = ack_sender[1:num_segments + 1]
     return (
-        t_ixp[1:num_segments + 1],
-        t_dest[1:num_segments + 1],
-        ack_ixp_slice[np.isfinite(ack_ixp_slice)],
-        ack_sender_slice[np.isfinite(ack_sender_slice)],
+        np.concatenate((hs_times(OWD1, is_new), t_ixp[1:num_segments + 1])),
+        np.concatenate((hs_times(OWD, is_new), t_dest[1:num_segments + 1])),
+        np.concatenate((hs_ack_times(OWD2, is_new), ack_ixp_slice[np.isfinite(ack_ixp_slice)])),
+        np.concatenate((hs_ack_times(OWD, is_new), ack_sender_slice[np.isfinite(ack_sender_slice)])),
         final_state,
     )
 
-def expected_time_k(k):
+def expected_time_k(k, max_k=None):
     """Returns (t_ixp, t_dest, t_ack_ixp, t_ack_sender, flight_id) for segment k."""
     global _cache
-    if 'times_dest' not in _cache or k >= len(_cache['times_dest']):
-        n = max(2000, k + 500)
-        t_ixp, t_dest, ack_ixp, ack_sender, f, el, _ = _build_timeline(n)
+    target_n = max(int(max_k), k) if max_k is not None else max(2000, k + 500)
+    cached_max_k = _cache.get('max_k')
+    if ('times_dest' not in _cache
+            or (max_k is not None and cached_max_k != target_n)
+            or (max_k is None and (cached_max_k is not None or k >= len(_cache['times_dest'])))):
+        t_ixp, t_dest, ack_ixp, ack_sender, f, el, _ = _build_timeline(target_n)
         _cache = {
+            'max_k': target_n if max_k is not None else None,
             'times_ixp': t_ixp,
             'times_dest': t_dest,
             'ack_times_ixp': ack_ixp,
