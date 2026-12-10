@@ -1,3 +1,5 @@
+--- Role-based filter: use ixpN, cl[0], or srvN as the NetId selector.
+--- Timestamp selection bypasses visibility rules; other legacy helpers remain.
 --- Compute channel traffic counts and 22 features per observed flow window.
 --- Direction is fixed by fid(client,server,id) and [forward,backward].
 --- No protocol parsing, classification, raw-log conversion, or flow discovery.
@@ -7,15 +9,15 @@
 --- Time input is seconds; start offsets, duration, and PIAT are milliseconds.
 --- Standard deviation is population standard deviation; empty statistics are zero.
 ---
---- vp must have sort NetId from FLOW-MAP. Define isVisAdr(vp,address) in the
---- scenario. Standard names: cl[i], srvN, masN, minN, dnsN, ixpN.
+--- role must have sort NetId from FLOW-MAP. 
+--- Standard names: cl[i], srvN, masN, minN, dnsN, ixpN.
 --- ixpN selects IXP observation at Tx automatically; other vantage points use
 --- Ts for a visible source, Tr for a visible destination, and exclude hidden flows.
 --- new? is used only to count initiations, never to change normalized direction.
 --- New connection rate counts visible initiation markers by Ts in the window,
 --- divided by Tend - Tstart in seconds. It is computed separately from samples.
 ---
---- getHCSFlowInfo(vp, "hcs_sky", myFlowMap, Tstart, Tend) returns:
+--- getHCSFlowInfo(role, "hcs_sky", myFlowMap, Tstart, Tend) returns:
 ---   channelResult(aggregateStats(...), flowSamples(...)).
 --- Place the supplied primitive definition beside this file as flowMap.maude.
 --- Input example (one bidirectional flow, connection counter 7):
@@ -36,10 +38,6 @@
 --- Declare N : Nat, Label : String, and FlowKey : FlowId in that module.
 --- The scenario owns label names, endpoint matching, and any id restrictions.
 --- The feature equations only use the returned Boolean; output rows omit labels.
---- Define isVisAdr for every vantage point/address combination being inspected.
---- Example: a client-network vp normally sees the client address; ixpN needs
---- explicit visibility rules too. Choosing ixpN alone does not make flows visible.
---- Dependencies are loaded below; the structured-addresses path is project-relative.
 ---
 sload ../common/maude/flowMap.maude
 sload ../common/maude/visibility-cp4.maude
@@ -101,7 +99,7 @@ mod FLOW-FEATURES-CP4 is
   --- packet count, byte count. Counts/totals are Nat; the rate is Float.
   --- Tend <= Tstart returns invalidChannelWindow(Tstart, Tend).
   --- No selected packets means zero flow/packet/byte counts and no samples.
-  --- The new connection rate is independent: initiation uses Ts, packets use vp time.
+  --- The new connection rate is independent: initiation uses Ts, packets use role time.
   sorts ChannelAggregateStats FlowSamplesField ChannelWindowResult .
   subsort FlowSamplesField < ChannelWindowResult .
 
@@ -142,15 +140,16 @@ mod FLOW-FEATURES-CP4 is
   vars FlowCount2 PacketCount2 ByteCount2 : Nat .
   var Samples : FlowSamples .
   vars Tstart Tend : Float .
-  var vp : NetId .
-  vars ServerAddress ClientAddress : Address .
+  var role : NetId .
+  vars DestinationAddress SourceAddress : Address .
   vars PacketBytes FlowCount PacketCount ByteCount : Nat .
   vars Dst2SrcPackets Dst2SrcBytes : Nat .
   --- Flows is the complete input; RestFlows is the unprocessed recursion tail.
   vars Flows RestFlows : FlowMap .
   vars ForwardPackets BackwardPackets RemainingPackets : TPktList .
   var Packet : TPkt .
-  vars Ts Tx Tr : Float .
+  vars Ts Tx : Float .
+  var Tr : FloatInf .
   var IsNewConnection : Bool .
   var NewConnectionCount : Nat .
   var WindowDurationSeconds : Float .
@@ -161,7 +160,7 @@ mod FLOW-FEATURES-CP4 is
   op flowNonemptySample : FlowSample -> FlowSamples .
 
   --- addPacket updates one direction: add exact bytes and prepend size/time.
-  --- PacketSize is bytes; ObservationTime is seconds at the selected vp.
+  --- PacketSize is bytes; ObservationTime is seconds at the selected role.
   --- The caller processes the remaining packets first, so prepending preserves
   --- input order. Individual sizes become Float for descriptive statistics.
   op addPacket : Nat Float FlowSeries -> FlowSeries .
@@ -329,48 +328,44 @@ mod FLOW-FEATURES-CP4 is
     /\ BidirectionalPiatStats := computeStats(
          computePIAT(SortedTimes)) .
 
-  --- Define isVisAdr(vp,addr) in the scenario. ixpN selects Tx; custom IXP-like
-  --- Vpts may define vptIsIXP(vp) = true. Mark visible endpoints with isVisAdr.
-  --- Other Vpts default to ordinary endpoint observation.
-  --- A visible source uses Ts; otherwise a visible destination uses Tr.
-  --- An IXP Vpt with a visible endpoint uses Tx. Hidden flows are excluded.
-  op vptIsIXP : NetId -> Bool .
-  eq vptIsIXP(ixpN) = true .
-  eq vptIsIXP(vp) = false [owise] .
   --- Address arguments are (destination, source) for THIS direction.
   --- The backward-list call swaps them, even though variable names stay the same.
-  --- If both endpoints are visible at an ordinary vp, source/Ts has priority.
+  --- If both endpoints are visible at an ordinary role, source/Ts has priority.
   --- infty below is an exclusion marker for hidden traffic; it is not an input
   --- TPkt timestamp (the supplied primitive TPkt requires finite Float times).
   op flowObservationTime : NetId Address Address TPkt -> FloatInf .
-  eq flowObservationTime(vp, ServerAddress, ClientAddress,
+  eq flowObservationTime(role, DestinationAddress, SourceAddress,
        tp(Ts, Tx, Tr, IsNewConnection, PacketBytes)) =
-    if isVisAdr(vp, ClientAddress) or isVisAdr(vp, ServerAddress)
-    then
-      if vptIsIXP(vp)
-      then Tx
-      else
-        if isVisAdr(vp, ClientAddress)
-        then Ts
-        else Tr
-        fi
-      fi
-    else infty
-    fi .
+    if role == ixpN then Tx
+    else if role == srvN then Tr
+         else Ts fi fi .
 
   --- filterFlowPackets selects one direction by visibility and [Tstart, Tend).
   --- It returns flowSeries(total bytes, packet sizes, selected observation times).
   --- Value has sort Float, so a hidden observation yielding infty fails the match.
   --- The owise equation skips hidden/out-of-window packets. It keeps scanning:
   --- later Tx/Tr values need not follow the order of earlier observation times.
+  --- role selects an observation event for THIS packet direction:
+  ---   cl[0] -> sender time Ts
+  ---   srvN  -> receiver time Tr
+  ---   ixpN  -> IXP time Tx
+  --- These constants act as selectors, not actual network identifiers here.
+  --- DestinationAddress and SourceAddress describe this packet direction;
+  --- they do not determine timestamp selection.
+  ---
+  --- At the collector, role identifies the client, server, or IXP observer.
+  --- Forward packets use that role directly. Backward packets swap cl[0]
+  --- and srvN because the client receives and the server sends.
+  --- The collector's role remains unchanged; only the backward-call argument
+  --- is swapped. Swapping the address arguments alone is insufficient.
   op filterFlowPackets : NetId Address Address TPktList Float Float -> FlowSeries .
-  eq filterFlowPackets(vp, ServerAddress, ClientAddress, nilTPkt, Tstart, Tend) = flowSeries(0, nil, nil) .
-  ceq filterFlowPackets(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, IsNewConnection, PacketBytes) :; RemainingPackets, Tstart, Tend) =
-    addPacket(PacketBytes, Value, filterFlowPackets(vp, ServerAddress, ClientAddress, RemainingPackets, Tstart, Tend))
-    if Value := flowObservationTime(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, IsNewConnection, PacketBytes))
+  eq filterFlowPackets(role, DestinationAddress, SourceAddress, nilTPkt, Tstart, Tend) = flowSeries(0, nil, nil) .
+  ceq filterFlowPackets(role, DestinationAddress, SourceAddress, tp(Ts, Tx, Tr, IsNewConnection, PacketBytes) :; RemainingPackets, Tstart, Tend) =
+    addPacket(PacketBytes, Value, filterFlowPackets(role, DestinationAddress, SourceAddress, RemainingPackets, Tstart, Tend))
+    if Value := flowObservationTime(role, DestinationAddress, SourceAddress, tp(Ts, Tx, Tr, IsNewConnection, PacketBytes))
     /\ (Value >= Tstart) /\ (Value < Tend) .
-  eq filterFlowPackets(vp, ServerAddress, ClientAddress, Packet :; RemainingPackets, Tstart, Tend) =
-    filterFlowPackets(vp, ServerAddress, ClientAddress, RemainingPackets, Tstart, Tend) [owise] .
+  eq filterFlowPackets(role, DestinationAddress, SourceAddress, Packet :; RemainingPackets, Tstart, Tend) =
+    filterFlowPackets(role, DestinationAddress, SourceAddress, RemainingPackets, Tstart, Tend) [owise] .
 
   --- A flow belongs to the window only if at least one direction has a selected
   --- observation. Omit zero-packet samples rather than emitting 22 zero fields.
@@ -384,23 +379,24 @@ mod FLOW-FEATURES-CP4 is
   --- The backward collection swaps endpoint arguments for timestamp selection;
   --- it does not change the fid or relabel backward observations as forward.
   op collectSamples : NetId String FlowMap Float Float -> FlowSamples .
-  eq collectSamples(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = noFlowSamples .
-  eq collectSamples(vp, ChannelLabel,
+  eq collectSamples(role, ChannelLabel, mtFlowMap, Tstart, Tend) = noFlowSamples .
+  eq collectSamples(role, ChannelLabel,
        (FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
        Tstart, Tend) =
     (if isChannelFlow(ChannelLabel, FlowKey)
      then flowNonemptySample(
        computeSample(
          FlowKey,
-         filterFlowPackets(vp,
+         filterFlowPackets(role,
            getFlowServer(FlowKey), getFlowClient(FlowKey),
            ForwardPackets, Tstart, Tend),
-         filterFlowPackets(vp,
+         filterFlowPackets(
+           (if role == cl[0] then srvN else if role == srvN then cl[0] else role fi fi),
            getFlowClient(FlowKey), getFlowServer(FlowKey),
            BackwardPackets, Tstart, Tend),
          Tstart))
      else noFlowSamples fi)
-    collectSamples(vp, ChannelLabel, RestFlows, Tstart, Tend) .
+    collectSamples(role, ChannelLabel, RestFlows, Tstart, Tend) .
 
   --- Inspect the unfiltered forward list for the connection's unique new? marker.
   --- Return 1 when that marker is visible and its Ts lies in [Tstart, Tend).
@@ -409,25 +405,25 @@ mod FLOW-FEATURES-CP4 is
   --- For example, Ts = 9.9 and Tx = 10.1 counts as a new connection in [0, 10),
   --- while the packet is excluded from IXP packet features for that window.
   op newConnectionIndicator : NetId Address Address TPktList Float Float -> Nat .
-  eq newConnectionIndicator(vp, ServerAddress, ClientAddress, nilTPkt, Tstart, Tend) = 0 .
-  ceq newConnectionIndicator(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, true, PacketBytes) :; RemainingPackets, Tstart, Tend) =
+  eq newConnectionIndicator(role, DestinationAddress, SourceAddress, nilTPkt, Tstart, Tend) = 0 .
+  ceq newConnectionIndicator(role, DestinationAddress, SourceAddress, tp(Ts, Tx, Tr, true, PacketBytes) :; RemainingPackets, Tstart, Tend) =
     if (Ts >= Tstart) and (Ts < Tend) then 1 else 0 fi
-    if Value := flowObservationTime(vp, ServerAddress, ClientAddress, tp(Ts, Tx, Tr, true, PacketBytes)) .
-  eq newConnectionIndicator(vp, ServerAddress, ClientAddress, Packet :; RemainingPackets, Tstart, Tend) =
-    newConnectionIndicator(vp, ServerAddress, ClientAddress, RemainingPackets, Tstart, Tend) [owise] .
+    if Value := flowObservationTime(role, DestinationAddress, SourceAddress, tp(Ts, Tx, Tr, true, PacketBytes)) .
+  eq newConnectionIndicator(role, DestinationAddress, SourceAddress, Packet :; RemainingPackets, Tstart, Tend) =
+    newConnectionIndicator(role, DestinationAddress, SourceAddress, RemainingPackets, Tstart, Tend) [owise] .
 
   --- Sum the 0/1 indicators for all channel-matching keys in the input map.
   --- Scan forward lists directly, independently of the samples retained above.
   op newConnectionCount : NetId String FlowMap Float Float -> Nat .
-  eq newConnectionCount(vp, ChannelLabel, mtFlowMap, Tstart, Tend) = 0 .
-  eq newConnectionCount(vp, ChannelLabel,
+  eq newConnectionCount(role, ChannelLabel, mtFlowMap, Tstart, Tend) = 0 .
+  eq newConnectionCount(role, ChannelLabel,
        (FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
        Tstart, Tend) =
     (if isChannelFlow(ChannelLabel, FlowKey)
-     then newConnectionIndicator(vp,
+     then newConnectionIndicator(role,
        getFlowServer(FlowKey), getFlowClient(FlowKey),
        ForwardPackets, Tstart, Tend)
-     else 0 fi) + newConnectionCount(vp, ChannelLabel, RestFlows, Tstart, Tend) .
+     else 0 fi) + newConnectionCount(role, ChannelLabel, RestFlows, Tstart, Tend) .
 
   --- trafficCounts(FlowCount, PacketCount, ByteCount) holds exact Nat counts.
   --- These describe selected packet observations across both directions.
@@ -487,23 +483,23 @@ mod FLOW-FEATURES-CP4 is
   --- Initiation counting inspects unfiltered forward lists because it uses Ts;
   --- sample packet selection may use Tx or Tr instead.
   op collectHCSFlowInfo : NetId String FlowMap Float Float -> ChannelWindowResult .
-  ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
+  ceq collectHCSFlowInfo(role, ChannelLabel, Flows, Tstart, Tend) =
     invalidChannelWindow(Tstart, Tend) if Tend <= Tstart .
-  ceq collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
-    flowSamples(collectSamples(vp, ChannelLabel, Flows, Tstart, Tend))
+  ceq collectHCSFlowInfo(role, ChannelLabel, Flows, Tstart, Tend) =
+    flowSamples(collectSamples(role, ChannelLabel, Flows, Tstart, Tend))
     if Tend > Tstart .
 ***(
     --- remove aggregateStats computation
     makeHCSFlowInfo(
       Samples,
       sumSampleTrafficCounts(Samples),
-      newConnectionCount(vp, ChannelLabel, Flows, Tstart, Tend),
+      newConnectionCount(role, ChannelLabel, Flows, Tstart, Tend),
       _-_(Tend, Tstart))
     if Tend > Tstart
-    /\ Samples := collectSamples(vp, ChannelLabel, Flows, Tstart, Tend) .
+    /\ Samples := collectSamples(role, ChannelLabel, Flows, Tstart, Tend) .
 )
 
-  --- getHCSFlowInfo is the public entry point: vp, channel label, full FlowMap,
+  --- getHCSFlowInfo is the public entry point: role, channel label, full FlowMap,
   --- Tstart, Tend. The scenario supplies channel membership and visibility.
   --- Example calls after importing its configuration:
   ---   red getHCSFlowInfo(ixpN, "hcs_sky", myFlowMap, 0.0, 10.0) .
@@ -511,7 +507,7 @@ mod FLOW-FEATURES-CP4 is
   --- A label with no matching entries returns empty samples and zero totals,
   --- according to the scenario's isChannelFlow rules (including its fallback).
   op getHCSFlowInfo : NetId String FlowMap Float Float -> ChannelWindowResult .
-  eq getHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) =
-    collectHCSFlowInfo(vp, ChannelLabel, Flows, Tstart, Tend) .
+  eq getHCSFlowInfo(role, ChannelLabel, Flows, Tstart, Tend) =
+    collectHCSFlowInfo(role, ChannelLabel, Flows, Tstart, Tend) .
 
 endm

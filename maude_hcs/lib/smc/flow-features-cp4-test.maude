@@ -270,6 +270,42 @@ mod FLOW-FEATURES-CP4-TEST is
   --- Retain the existing combined-check name for convenience.
   op testAll22 : -> Bool .
   eq testAll22 = testFourFlowCases and testWindowRelativeStart .
+
+  --- Direct regression checks for the role-based packet filter.
+  op testRoleFilter : -> Bool .
+  eq testRoleFilter =
+    (filterFlowPackets(cl[0], featureServer, featureClient,
+       tp(0.9, 1.1, 1.3, true, 100), 0.0, 1.0) ==
+       flowSeries(100, 100.0, 0.9))
+    and (filterFlowPackets(ixpN, featureServer, featureClient,
+       tp(0.9, 1.1, 1.3, true, 100), 0.0, 1.0) == flowSeries(0, nil, nil))
+    and (filterFlowPackets(srvN, featureServer, featureClient,
+       tp(0.9, 1.1, 1.3, true, 100), 0.0, 1.0) == flowSeries(0, nil, nil))
+    and (filterFlowPackets(ixpN, featureServer, featureClient,
+       tp(0.9, 1.1, 1.3, true, 100), 1.0, 2.0) ==
+       flowSeries(100, 100.0, 1.1))
+    and (filterFlowPackets(srvN, featureServer, featureClient,
+       tp(0.9, 1.1, 1.3, true, 100), 1.0, 2.0) ==
+       flowSeries(100, 100.0, 1.3))
+    and (filterFlowPackets(srvN, featureClient, featureServer,
+       tp(1.4, 1.6, 1.8, false, 200), 1.0, 2.0) ==
+       flowSeries(200, 200.0, 1.8))
+    and (filterFlowPackets(srvN, featureClient, featureServer,
+       tp(1.4, 1.6, infty, false, 200), 1.0, 2.0) == flowSeries(0, nil, nil)) .
+
+  op testRoleSamples : -> Bool .
+  eq testRoleSamples =
+    sameResult(getHCSFlowInfo(cl[0], "hcs_sky", singleFlow2Packets, 0.0, 11.0),
+      flowSample(fid(featureClient, featureServer, 20), 430.0,
+        flowFeatures(2240.0, 1, 1, 137, 911,
+          137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
+          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2240.0, 0.0, 2240.0)))
+    and sameResult(getHCSFlowInfo(srvN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
+      flowSample(fid(featureClient, featureServer, 20), 690.0,
+        flowFeatures(1490.0, 1, 1, 137, 911,
+          137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
+          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1490.0, 0.0, 1490.0))) .
+
 endm
 
 --- Inspect the aggregate statistics and sample rows for each requested case.
@@ -290,3 +326,6 @@ red in FLOW-FEATURES-CP4-TEST : testTwoFlows20Packets .
 red in FLOW-FEATURES-CP4-TEST : testFourFlowCases .
 red in FLOW-FEATURES-CP4-TEST : testTsOrder .
 red in FLOW-FEATURES-CP4-TEST : testWindowRelativeStart .
+
+red in FLOW-FEATURES-CP4-TEST : testRoleFilter .
+red in FLOW-FEATURES-CP4-TEST : testRoleSamples .
