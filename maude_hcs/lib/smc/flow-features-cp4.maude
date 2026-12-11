@@ -1,3 +1,6 @@
+--- collectSamples(Flows,Tstart,Tend) returns all nonempty observation samples.
+--- Output: flowSample(Tend,VisibleAddress,FlowKey,StartOffsetMs,Features).
+--- Tend is seconds; start offsets, durations, and PIAT remain milliseconds.
 --- collectSamples(Flows,Tstart,Tend) returns all nonempty IXP/client/server samples.
 --- Role-based filter: use ixpN, cl[0], or srvN as the NetId selector.
 --- Timestamp selection bypasses visibility rules; other legacy helpers remain.
@@ -43,11 +46,13 @@
 sload ../common/maude/flowMap.maude
 sload ../common/maude/visibility-cp4.maude
 --- Load network identifiers before importing STRUCTURED-ADDRESSES below.
+sload ../network/_net_aux.maude
 sload ../common/maude/structured-addresses.maude
 
 mod FLOW-FEATURES-CP4 is
   inc FLOW-MAP .
   inc VISIBILITY-CP4 .
+  inc NETWORK_NODE .
   inc STRUCTURED-ADDRESSES .
   inc FLOAT .
   inc LIST{Float} .
@@ -71,8 +76,8 @@ mod FLOW-FEATURES-CP4 is
   op flowSeries : Nat List{Float} List{Float} -> FlowSeries [ctor] .
 
   --- Positional numeric output: no metric-name strings or repeated channel label.
-  --- Each flowSample carries its fid and the first observed packet's offset in ms
-  --- from the window start, followed by the 22 flow features.
+  --- Each flowSample carries window end, visible address, fid, the first
+  --- observed packet's offset in ms from the window start, and 22 flow features.
   --- Samples form an unordered collection; the 22 positions WITHIN a row are fixed.
   --- flowFeatures order (time statistics are milliseconds, sizes are bytes):
   --- Position 1: bidirectional duration.
@@ -88,7 +93,8 @@ mod FLOW-FEATURES-CP4 is
     Float Float Float Float Float Float Float Float
     Float Float Float Float Float Float Float Float Float -> FlowValues [ctor] .
 
-  op flowSample : FlowId Float FlowValues -> FlowSample [ctor] .
+  --- Window end is seconds; start offset is milliseconds relative to Tstart.
+  op flowSample : Float Address FlowId Float FlowValues -> FlowSample [ctor] .
   subsort FlowSample < FlowSamples .
 
   op noFlowSamples : -> FlowSamples [ctor] .
@@ -142,7 +148,7 @@ mod FLOW-FEATURES-CP4 is
   var Samples : FlowSamples .
   vars Tstart Tend : Float .
   var role : NetId .
-  vars DestinationAddress SourceAddress : Address .
+  vars DestinationAddress SourceAddress VisibleAddress : Address .
   vars PacketBytes FlowCount PacketCount ByteCount : Nat .
   vars Dst2SrcPackets Dst2SrcBytes : Nat .
   --- Flows is the complete input; RestFlows is the unprocessed recursion tail.
@@ -285,7 +291,7 @@ mod FLOW-FEATURES-CP4 is
   eq sampleStartOffsetMs((Value Values), Tstart) =
     1000.0 * _-_(Value, Tstart) .
 
-  --- computeSample builds one flowSample(FlowKey, StartOffsetMs, flowFeatures(...)) from
+  --- computeSample builds flowSample(Tend, VisibleAddress, FlowKey, StartOffsetMs, Features) from
   --- already selected forward/backward series, in the documented 22-field order:
   ---   1 bidirectional duration;
   ---   4 directional packet/byte counts;
@@ -296,13 +302,17 @@ mod FLOW-FEATURES-CP4 is
   --- even when input lists are Ts-ordered. Merge the sorted directions before
   --- computing bidirectional gaps; do not average the two directional means.
   --- Sorting times does not alter packet-size statistics or flow orientation.
-  op computeSample : FlowId FlowSeries FlowSeries Float -> FlowSample .
+  op computeSample : NetId FlowId FlowSeries FlowSeries Float Float -> FlowSample .
   ceq computeSample(
-        FlowKey,
+        role, FlowKey,
         flowSeries(ForwardBytes, Values, ForwardTimes),
         flowSeries(BackwardBytes, OtherValues, BackwardTimes),
-        Tstart) =
+        Tstart, Tend) =
     flowSample(
+      Tend,
+      (if role == ixpN then IXP-DEFAULT-ADDR
+       else if role == cl[0] then getFlowClient(FlowKey)
+            else getFlowServer(FlowKey) fi fi),
       FlowKey,
       sampleStartOffsetMs(SortedTimes, Tstart),
       flowFeatures(
@@ -371,8 +381,8 @@ mod FLOW-FEATURES-CP4 is
   --- A flow belongs to the window only if at least one direction has a selected
   --- observation. Omit zero-packet samples rather than emitting 22 zero fields.
   --- Retain one-way flows: either src2dst_packets or dst2src_packets may be zero.
-  eq flowNonemptySample(flowSample(FlowKey, StartOffsetMs, SampleValues)) =
-    flowKeepSample(flowSample(FlowKey, StartOffsetMs, SampleValues), sampleTrafficCounts(SampleValues)) .
+  eq flowNonemptySample(flowSample(Tend, VisibleAddress, FlowKey, StartOffsetMs, SampleValues)) =
+    flowKeepSample(flowSample(Tend, VisibleAddress, FlowKey, StartOffsetMs, SampleValues), sampleTrafficCounts(SampleValues)) .
 
   --- Channel-independent entry point: visit each map entry once and compute
   --- IXP, client, and server observations. Empty observations are omitted.
@@ -388,7 +398,7 @@ mod FLOW-FEATURES-CP4 is
   op collectRoleSample : NetId FlowId TPktList TPktList Float Float -> FlowSamples .
   eq collectRoleSample(role, FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend) =
     flowNonemptySample(
-      computeSample(FlowKey,
+      computeSample(role, FlowKey,
         filterFlowPackets(role,
           getFlowServer(FlowKey), getFlowClient(FlowKey),
           ForwardPackets, Tstart, Tend),
@@ -396,7 +406,7 @@ mod FLOW-FEATURES-CP4 is
           (if role == cl[0] then srvN else if role == srvN then cl[0] else role fi fi),
           getFlowClient(FlowKey), getFlowServer(FlowKey),
           BackwardPackets, Tstart, Tend),
-        Tstart)) .
+        Tstart, Tend)) .
 
   --- Deprecated 
   op collectSamples : NetId String FlowMap Float Float -> FlowSamples .
@@ -474,7 +484,7 @@ mod FLOW-FEATURES-CP4 is
   --- Sum all sample counts; an empty collection contributes trafficCounts(0, 0, 0).
   op sumSampleTrafficCounts : FlowSamples -> TrafficCounts .
   eq sumSampleTrafficCounts(noFlowSamples) = trafficCounts(0, 0, 0) .
-  eq sumSampleTrafficCounts(flowSample(FlowKey, StartOffsetMs, SampleValues) Samples) =
+  eq sumSampleTrafficCounts(flowSample(Tend, VisibleAddress, FlowKey, StartOffsetMs, SampleValues) Samples) =
     addTrafficCounts(sampleTrafficCounts(SampleValues), sumSampleTrafficCounts(Samples)) .
   --- makeHCSFlowInfo assembles channelResult; it performs no packet filtering.
   --- Arguments: samples, traffic counts, new connection count, window seconds.

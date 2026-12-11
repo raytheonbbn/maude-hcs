@@ -1,12 +1,13 @@
 --- Four normalized FlowMap cases: 1 flow / 2 packets, 1 flow / 10 packets,
 --- 2 flows / 4 packets, and 2 flows / 20 packets, counting both directions.
 --- Keep the current feature module beside this file as flow-features-cp4.maude.
---- Assertions compare the start offset, all 22 features, and four aggregate statistics.
+--- Assertions compare window end, visible address, flow key, start offset, and 22 features.
 --- Fixtures use fixed irregular sizes and times; no random generation at runtime.
 --- Each direction's TPktList is ordered by Ts, the first field of tp(...).
 --- The [forward, backward] pair is two separate lists, not one global ordering.
 sload ../common/maude/flowMap.maude
 sload ../common/maude/visibility-cp4.maude
+sload ../network/_net_aux.maude
 sload flow-features-cp4.maude
 
 mod FLOW-FEATURES-CP4-TEST is
@@ -30,6 +31,8 @@ mod FLOW-FEATURES-CP4-TEST is
   vars TF TG : FlowValues .
   vars TS TT : FlowSamples .
   var TId : FlowId .
+  var SampleAddress : Address .
+  vars ActualStop ExpectedStop : Float .
   var TR : ChannelWindowResult .
   op near : Float Float -> Bool .
   eq near(TX, TY) = (TX <= TY + 1.0e-6) and (TX >= _-_(TY, 1.0e-6)) .
@@ -92,10 +95,15 @@ mod FLOW-FEATURES-CP4-TEST is
   eq sameFeatures(TF, TG) = false [owise] .
   op sameSamples : FlowSamples FlowSamples -> Bool .
   eq sameSamples(noFlowSamples, noFlowSamples) = true .
-  eq sameSamples(flowSample(TId, ActualStartOffsetMs, TF) TS,
-                 flowSample(TId, ExpectedStartOffsetMs, TG) TT) =
-    near(ActualStartOffsetMs, ExpectedStartOffsetMs)
-    and sameFeatures(TF, TG) and sameSamples(TS, TT) .
+  --- Match all observation metadata before consuming a candidate from the
+  --- unordered collection; the same FlowId occurs at several observer addresses.
+  ceq sameSamples(
+        flowSample(ActualStop, SampleAddress, TId, ActualStartOffsetMs, TF) TS,
+        flowSample(ExpectedStop, SampleAddress, TId, ExpectedStartOffsetMs, TG) TT) =
+    sameSamples(TS, TT)
+    if near(ActualStop, ExpectedStop)
+    /\ near(ActualStartOffsetMs, ExpectedStartOffsetMs)
+    /\ sameFeatures(TF, TG) .
   eq sameSamples(TS, TT) = false [owise] .
 
 ***( --- disabled; used only for aggregateStats
@@ -206,34 +214,34 @@ mod FLOW-FEATURES-CP4-TEST is
   eq testSingleFlow2Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
     --- aggregateStats(1, 0.09090909090909091, 2, 1048),
-    flowSample(fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)) .
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)) .
 
   op testSingleFlow10Packets : -> Bool .
   eq testSingleFlow10Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", singleFlow10Packets, 0.0, 11.0),
     --- aggregateStats(1, 0.09090909090909091, 10, 5506),
-    flowSample(fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)) .
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)) .
 
   op testTwoFlows4Packets : -> Bool .
   eq testTwoFlows4Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", twoFlows4Packets, 0.0, 11.0),
     --- aggregateStats(2, 0.18181818181818182, 4, 2330),
-    flowSample(fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)
-    flowSample(fid(featureClient, featureServer, 21), 3460.0, expectedSecondFlow2)) .
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 21), 3460.0, expectedSecondFlow2)) .
 
   op testTwoFlows20Packets : -> Bool .
   eq testTwoFlows20Packets = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", twoFlows20Packets, 0.0, 11.0),
     --- aggregateStats(2, 0.18181818181818182, 20, 11536),
-    flowSample(fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)
-    flowSample(fid(featureClient, featureServer, 11), 790.0, expectedSecondFlow10)) .
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)
+    flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 11), 790.0, expectedSecondFlow10)) .
 
   --- Only the reply is observed in [1.0, 3.0). Its Tx is 2.43 s.
   op testWindowRelativeStart : -> Bool .
   eq testWindowRelativeStart = sameResult(
     getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 1.0, 3.0),
      --- aggregateStats(1, 0.0, 1, 911),
-    flowSample(fid(featureClient, featureServer, 20), 1430.0,
+    flowSample(3.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 1430.0,
       flowFeatures(
         0.0, 0, 1, 0, 911,
         0.0, 0.0, 0.0, 0.0,
@@ -272,7 +280,8 @@ mod FLOW-FEATURES-CP4-TEST is
 
   --- Retain the existing combined-check name for convenience.
   op testAll22 : -> Bool .
-  eq testAll22 = testFourFlowCases and testWindowRelativeStart .
+  eq testAll22 = testFourFlowCases and testWindowRelativeStart
+    and testRoleSamples and testCollectAllRoles and testSampleMetadata .
 
   --- Direct regression checks for the role-based packet filter.
   op testRoleFilter : -> Bool .
@@ -299,12 +308,12 @@ mod FLOW-FEATURES-CP4-TEST is
   op testRoleSamples : -> Bool .
   eq testRoleSamples =
     sameResult(getHCSFlowInfo(cl[0], "hcs_sky", singleFlow2Packets, 0.0, 11.0),
-      flowSample(fid(featureClient, featureServer, 20), 430.0,
+      flowSample(11.0, featureClient, fid(featureClient, featureServer, 20), 430.0,
         flowFeatures(2240.0, 1, 1, 137, 911,
           137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2240.0, 0.0, 2240.0)))
     and sameResult(getHCSFlowInfo(srvN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
-      flowSample(fid(featureClient, featureServer, 20), 690.0,
+      flowSample(11.0, featureServer, fid(featureClient, featureServer, 20), 690.0,
         flowFeatures(1490.0, 1, 1, 137, 911,
           137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1490.0, 0.0, 1490.0))) .
@@ -312,22 +321,25 @@ mod FLOW-FEATURES-CP4-TEST is
   --- Check the new collector without assuming an order among equal flow keys.
   op countSamples : FlowSamples -> Nat .
   eq countSamples(noFlowSamples) = 0 .
-  eq countSamples(flowSample(TId, TX, TF) TS) = 1 + countSamples(TS) .
+  eq countSamples(flowSample(ActualStop, SampleAddress, TId, TX, TF) TS) = 1 + countSamples(TS) .
 
-  op hasSampleStart : FlowSamples FlowId Float -> Bool .
-  ceq hasSampleStart(flowSample(TId, TX, TF) TS, TId, TY) = true
-    if near(TX, TY) .
-  eq hasSampleStart(TS, TId, TY) = false [owise] .
+  --- Locate an observation using window end, visible address, and flow key.
+  op hasSampleStart : FlowSamples Float Address FlowId Float -> Bool .
+  ceq hasSampleStart(
+        flowSample(ActualStop, SampleAddress, TId, TX, TF) TS,
+        ExpectedStop, SampleAddress, TId, TY) = true
+    if near(ActualStop, ExpectedStop) /\ near(TX, TY) .
+  eq hasSampleStart(TS, ExpectedStop, SampleAddress, TId, TY) = false [owise] .
 
   op testCollectAllRoles : -> Bool .
   eq testCollectAllRoles =
     (countSamples(collectSamples(singleFlow2Packets, 0.0, 11.0)) == 3)
     and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
-      fid(featureClient, featureServer, 20), 430.0)
+      11.0, featureClient, fid(featureClient, featureServer, 20), 430.0)
     and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
-      fid(featureClient, featureServer, 20), 570.0)
+      11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0)
     and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
-      fid(featureClient, featureServer, 20), 690.0)
+      11.0, featureServer, fid(featureClient, featureServer, 20), 690.0)
     and (countSamples(collectSamples(singleFlow10Packets, 0.0, 11.0)) == 3)
     and (countSamples(collectSamples(twoFlows4Packets, 0.0, 11.0)) == 6)
     and (countSamples(collectSamples(twoFlows20Packets, 0.0, 11.0)) == 6) .
@@ -347,6 +359,33 @@ mod FLOW-FEATURES-CP4-TEST is
     and (collectSamples(singleFlow2Packets, 1.0, 2.0) == noFlowSamples)
     and (collectSamples(singleFlow2Packets, 2.0, 1.0) == noFlowSamples)
     and (countSamples(collectSamples(singleFlow2Packets, 2.2, 2.5)) == 1) .
+
+  --- Reject wrong observation addresses/window ends and preserve window-relative
+  --- start offsets. The same flow key can legitimately occur at three locations.
+  op testSampleMetadata : -> Bool .
+  eq testSampleMetadata =
+    hasSampleStart(collectSamples(singleFlow2Packets, 1.0, 3.0),
+      3.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 1430.0)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 1.0, 3.0),
+      3.0, featureClient, fid(featureClient, featureServer, 20), 1670.0)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 1.0, 3.0),
+      3.0, featureServer, fid(featureClient, featureServer, 20), 1180.0)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 2.2, 2.5),
+      2.5, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 230.0)
+    and not hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      12.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0)
+    and not hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      11.0, featureServer, fid(featureClient, featureServer, 20), 430.0)
+    and not sameSamples(
+      flowSample(11.0, featureClient, fid(featureClient, featureServer, 20),
+        430.0, expectedSingleFlow2),
+      flowSample(11.0, featureServer, fid(featureClient, featureServer, 20),
+        430.0, expectedSingleFlow2))
+    and not sameSamples(
+      flowSample(11.0, featureClient, fid(featureClient, featureServer, 20),
+        430.0, expectedSingleFlow2),
+      flowSample(12.0, featureClient, fid(featureClient, featureServer, 20),
+        430.0, expectedSingleFlow2)) .
 
 endm
 
@@ -377,3 +416,6 @@ red in FLOW-FEATURES-CP4-TEST : collectSamples(singleFlow2Packets, 0.0, 11.0) .
 red in FLOW-FEATURES-CP4-TEST : testCollectAllRoles .
 red in FLOW-FEATURES-CP4-TEST : testCollectWithoutChannel .
 red in FLOW-FEATURES-CP4-TEST : testCollectRoleWindows .
+
+red in FLOW-FEATURES-CP4-TEST : testSampleMetadata .
+red in FLOW-FEATURES-CP4-TEST : testAll22 .
