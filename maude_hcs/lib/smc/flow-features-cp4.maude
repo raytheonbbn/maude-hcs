@@ -1,3 +1,4 @@
+--- collectSamples(Flows,Tstart,Tend) returns all nonempty IXP/client/server samples.
 --- Role-based filter: use ixpN, cl[0], or srvN as the NetId selector.
 --- Timestamp selection bypasses visibility rules; other legacy helpers remain.
 --- Compute channel traffic counts and 22 features per observed flow window.
@@ -373,36 +374,47 @@ mod FLOW-FEATURES-CP4 is
   eq flowNonemptySample(flowSample(FlowKey, StartOffsetMs, SampleValues)) =
     flowKeepSample(flowSample(FlowKey, StartOffsetMs, SampleValues), sampleTrafficCounts(SampleValues)) .
 
-  --- collectSamples traverses grouped flows, selecting keys with isChannelFlow.
-  --- It calls filterFlowPackets for each direction and computeSample per flow.
-  --- RestFlows is the unprocessed remainder; it is not a filtered map.
-  --- The backward collection swaps endpoint arguments for timestamp selection;
-  --- it does not change the fid or relabel backward observations as forward.
+  --- Channel-independent entry point: visit each map entry once and compute
+  --- IXP, client, and server observations. Empty observations are omitted.
+  op collectSamples : FlowMap Float Float -> FlowSamples .
+  eq collectSamples(mtFlowMap, Tstart, Tend) = noFlowSamples .
+  eq collectSamples((FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
+       Tstart, Tend) =
+    collectRoleSample(ixpN, FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend)
+    collectRoleSample(cl[0], FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend)
+    collectRoleSample(srvN, FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend)
+    collectSamples(RestFlows, Tstart, Tend) .
+
+  op collectRoleSample : NetId FlowId TPktList TPktList Float Float -> FlowSamples .
+  eq collectRoleSample(role, FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend) =
+    flowNonemptySample(
+      computeSample(FlowKey,
+        filterFlowPackets(role,
+          getFlowServer(FlowKey), getFlowClient(FlowKey),
+          ForwardPackets, Tstart, Tend),
+        filterFlowPackets(
+          (if role == cl[0] then srvN else if role == srvN then cl[0] else role fi fi),
+          getFlowClient(FlowKey), getFlowServer(FlowKey),
+          BackwardPackets, Tstart, Tend),
+        Tstart)) .
+
+  --- Deprecated 
   op collectSamples : NetId String FlowMap Float Float -> FlowSamples .
   eq collectSamples(role, ChannelLabel, mtFlowMap, Tstart, Tend) = noFlowSamples .
   eq collectSamples(role, ChannelLabel,
        (FlowKey ~> [ForwardPackets, BackwardPackets]) RestFlows,
        Tstart, Tend) =
     (if isChannelFlow(ChannelLabel, FlowKey)
-     then flowNonemptySample(
-       computeSample(
-         FlowKey,
-         filterFlowPackets(role,
-           getFlowServer(FlowKey), getFlowClient(FlowKey),
-           ForwardPackets, Tstart, Tend),
-         filterFlowPackets(
-           (if role == cl[0] then srvN else if role == srvN then cl[0] else role fi fi),
-           getFlowClient(FlowKey), getFlowServer(FlowKey),
-           BackwardPackets, Tstart, Tend),
-         Tstart))
+     then collectRoleSample(role, FlowKey, ForwardPackets, BackwardPackets, Tstart, Tend)
      else noFlowSamples fi)
     collectSamples(role, ChannelLabel, RestFlows, Tstart, Tend) .
 
+***( --- Disabled; used only for aggregateStats
   --- Inspect the unfiltered forward list for the connection's unique new? marker.
-  --- Return 1 when that marker is visible and its Ts lies in [Tstart, Tend).
+  --- Return 1 when that marker is visible and its Ts lies in [Tstart, Tend
   --- Otherwise return 0, including when the marker is absent from the log.
   --- Do not reuse the packet-feature filter: it may select by Tx or Tr.
-  --- For example, Ts = 9.9 and Tx = 10.1 counts as a new connection in [0, 10),
+  --- For example, Ts = 9.9 and Tx = 10.1 counts as a new connection in [0, 10,
   --- while the packet is excluded from IXP packet features for that window.
   op newConnectionIndicator : NetId Address Address TPktList Float Float -> Nat .
   eq newConnectionIndicator(role, DestinationAddress, SourceAddress, nilTPkt, Tstart, Tend) = 0 .
@@ -424,6 +436,7 @@ mod FLOW-FEATURES-CP4 is
        getFlowServer(FlowKey), getFlowClient(FlowKey),
        ForwardPackets, Tstart, Tend)
      else 0 fi) + newConnectionCount(role, ChannelLabel, RestFlows, Tstart, Tend) .
+)
 
   --- trafficCounts(FlowCount, PacketCount, ByteCount) holds exact Nat counts.
   --- These describe selected packet observations across both directions.
@@ -452,6 +465,7 @@ mod FLOW-FEATURES-CP4 is
   eq flowKeepSample(Sample, trafficCounts(FlowCount, PacketCount, ByteCount)) =
     if FlowCount > 0 then Sample else noFlowSamples fi .
 
+***( --- Disabled; used only for aggregateStats
   --- Add two count triples component by component.
   op addTrafficCounts : TrafficCounts TrafficCounts -> TrafficCounts .
   eq addTrafficCounts(trafficCounts(FlowCount, PacketCount, ByteCount), trafficCounts(FlowCount2, PacketCount2, ByteCount2)) =
@@ -476,6 +490,7 @@ mod FLOW-FEATURES-CP4 is
         PacketCount,
         ByteCount),
       flowSamples(Samples)) .
+)
 
   --- collectHCSFlowInfo validates the interval and coordinates the computation.
   --- Bind Samples once, sum their traffic counts, count new connections, and

@@ -97,6 +97,8 @@ mod FLOW-FEATURES-CP4-TEST is
     near(ActualStartOffsetMs, ExpectedStartOffsetMs)
     and sameFeatures(TF, TG) and sameSamples(TS, TT) .
   eq sameSamples(TS, TT) = false [owise] .
+
+***( --- disabled; used only for aggregateStats
   --- Test-only matchers for positional output; compare counts exactly and
   --- Float values within tolerance. Aggregate order is count, rate, packets, bytes.
   vars TAggr UAggr : ChannelAggregateStats .
@@ -110,6 +112,7 @@ mod FLOW-FEATURES-CP4-TEST is
   eq sameResult(channelResult(TAggr, flowSamples(TS)), UAggr, TT) =
     sameAggregates(TAggr, UAggr) and sameSamples(TS, TT) .
   eq sameResult(TR, UAggr, TT) = false [owise] .
+)
 
   op sameResult : ChannelWindowResult FlowSamples -> Bool .
   eq sameResult(flowSamples(TS), TT) = sameSamples(TS, TT) .
@@ -306,6 +309,45 @@ mod FLOW-FEATURES-CP4-TEST is
           137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
           0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1490.0, 0.0, 1490.0))) .
 
+  --- Check the new collector without assuming an order among equal flow keys.
+  op countSamples : FlowSamples -> Nat .
+  eq countSamples(noFlowSamples) = 0 .
+  eq countSamples(flowSample(TId, TX, TF) TS) = 1 + countSamples(TS) .
+
+  op hasSampleStart : FlowSamples FlowId Float -> Bool .
+  ceq hasSampleStart(flowSample(TId, TX, TF) TS, TId, TY) = true
+    if near(TX, TY) .
+  eq hasSampleStart(TS, TId, TY) = false [owise] .
+
+  op testCollectAllRoles : -> Bool .
+  eq testCollectAllRoles =
+    (countSamples(collectSamples(singleFlow2Packets, 0.0, 11.0)) == 3)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      fid(featureClient, featureServer, 20), 430.0)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      fid(featureClient, featureServer, 20), 570.0)
+    and hasSampleStart(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      fid(featureClient, featureServer, 20), 690.0)
+    and (countSamples(collectSamples(singleFlow10Packets, 0.0, 11.0)) == 3)
+    and (countSamples(collectSamples(twoFlows4Packets, 0.0, 11.0)) == 6)
+    and (countSamples(collectSamples(twoFlows20Packets, 0.0, 11.0)) == 6) .
+
+  --- Reverse the fixture endpoints: the test scenario's hcs_sky rule excludes it,
+  --- but the new collector must still compute all three observations.
+  op testCollectWithoutChannel : -> Bool .
+  eq testCollectWithoutChannel =
+    (countSamples(collectSamples(
+      fid(featureServer, featureClient, 99) ~>
+        [tp(0.43, 0.57, 0.69, true, 137),
+         tp(2.18, 2.43, 2.67, false, 911)], 0.0, 11.0)) == 3) .
+
+  op testCollectRoleWindows : -> Bool .
+  eq testCollectRoleWindows =
+    (collectSamples(mtFlowMap, 0.0, 11.0) == noFlowSamples)
+    and (collectSamples(singleFlow2Packets, 1.0, 2.0) == noFlowSamples)
+    and (collectSamples(singleFlow2Packets, 2.0, 1.0) == noFlowSamples)
+    and (countSamples(collectSamples(singleFlow2Packets, 2.2, 2.5)) == 1) .
+
 endm
 
 --- Inspect the aggregate statistics and sample rows for each requested case.
@@ -329,3 +371,9 @@ red in FLOW-FEATURES-CP4-TEST : testWindowRelativeStart .
 
 red in FLOW-FEATURES-CP4-TEST : testRoleFilter .
 red in FLOW-FEATURES-CP4-TEST : testRoleSamples .
+
+--- New three-argument collector; no channel or role argument is supplied.
+red in FLOW-FEATURES-CP4-TEST : collectSamples(singleFlow2Packets, 0.0, 11.0) .
+red in FLOW-FEATURES-CP4-TEST : testCollectAllRoles .
+red in FLOW-FEATURES-CP4-TEST : testCollectWithoutChannel .
+red in FLOW-FEATURES-CP4-TEST : testCollectRoleWindows .
