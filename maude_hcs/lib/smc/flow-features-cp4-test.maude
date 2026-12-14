@@ -16,16 +16,8 @@ mod FLOW-FEATURES-CP4-TEST is
   inc FLOW-FEATURES-CP4 .
 
   ops featureClient featureServer : -> Address [ctor] .
-  var TestAddress : Address .
-  eq isVisAdr(ixpN, TestAddress) = true .
 
-  --- Test scenario: every connection between these endpoints belongs to hcs_sky.
-  var TestConnection : Nat .
-  var TestLabel : String .
   var TestFlow : FlowId .
-  eq isChannelFlow("hcs_sky",
-       fid(featureClient, featureServer, TestConnection)) = true .
-  eq isChannelFlow(TestLabel, TestFlow) = false [owise] .
 
   vars TX TY ActualStartOffsetMs ExpectedStartOffsetMs : Float .
   vars TF TG : FlowValues .
@@ -33,7 +25,6 @@ mod FLOW-FEATURES-CP4-TEST is
   var TId : FlowId .
   var SampleAddress : Address .
   vars ActualStop ExpectedStop : Float .
-  var TR : ChannelWindowResult .
   op near : Float Float -> Bool .
   eq near(TX, TY) = (TX <= TY + 1.0e-6) and (TX >= _-_(TY, 1.0e-6)) .
   vars BidirectionalDurationMsActual Src2DstMeanPsActual Src2DstStddevPsActual : Float .
@@ -106,25 +97,15 @@ mod FLOW-FEATURES-CP4-TEST is
     /\ sameFeatures(TF, TG) .
   eq sameSamples(TS, TT) = false [owise] .
 
-***( --- disabled; used only for aggregateStats
-  --- Test-only matchers for positional output; compare counts exactly and
-  --- Float values within tolerance. Aggregate order is count, rate, packets, bytes.
-  vars TAggr UAggr : ChannelAggregateStats .
-  vars ActualFlowCount ExpectedFlowCount ActualPacketCount ExpectedPacketCount
-    ActualByteCount ExpectedByteCount : Nat .
-  vars ActualNewConnectionRate ExpectedNewConnectionRate : Float .
-  op sameAggregates : ChannelAggregateStats ChannelAggregateStats -> Bool .
-  eq sameAggregates(aggregateStats(ActualFlowCount, ActualNewConnectionRate, ActualPacketCount, ActualByteCount), aggregateStats(ExpectedFlowCount, ExpectedNewConnectionRate, ExpectedPacketCount, ExpectedByteCount)) =
-    (ActualFlowCount == ExpectedFlowCount) and near(ActualNewConnectionRate, ExpectedNewConnectionRate) and (ActualPacketCount == ExpectedPacketCount) and (ActualByteCount == ExpectedByteCount) .
-  op sameResult : ChannelWindowResult ChannelAggregateStats FlowSamples -> Bool .
-  eq sameResult(channelResult(TAggr, flowSamples(TS)), UAggr, TT) =
-    sameAggregates(TAggr, UAggr) and sameSamples(TS, TT) .
-  eq sameResult(TR, UAggr, TT) = false [owise] .
-)
-
-  op sameResult : ChannelWindowResult FlowSamples -> Bool .
-  eq sameResult(flowSamples(TS), TT) = sameSamples(TS, TT) .
-  eq sameResult(TR, TT) = false [owise] .
+  --- Test-only projection: retain existing per-observer expected feature rows.
+  --- collectSamples itself always returns every nonempty observation.
+  var SelectedAddress : Address .
+  op samplesAtAddress : Address FlowSamples -> FlowSamples .
+  eq samplesAtAddress(SelectedAddress, noFlowSamples) = noFlowSamples .
+  eq samplesAtAddress(SelectedAddress, flowSample(ActualStop, SelectedAddress, TId, TX, TF) TS) =
+    flowSample(ActualStop, SelectedAddress, TId, TX, TF) samplesAtAddress(SelectedAddress, TS) .
+  eq samplesAtAddress(SelectedAddress, flowSample(ActualStop, SampleAddress, TId, TX, TF) TS) =
+    samplesAtAddress(SelectedAddress, TS) [owise] .
 
   --- Fixed irregular traffic, so repeated reductions remain reproducible.
   --- Times are seconds. Sizes are bytes. Both directional lists are Ts-ordered.
@@ -211,36 +192,31 @@ mod FLOW-FEATURES-CP4-TEST is
     3850.0, 0.0, 3850.0) .
 
   op testSingleFlow2Packets : -> Bool .
-  eq testSingleFlow2Packets = sameResult(
-    getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
-    --- aggregateStats(1, 0.09090909090909091, 2, 1048),
+  eq testSingleFlow2Packets = sameSamples(
+    samplesAtAddress(IXP-DEFAULT-ADDR, collectSamples(singleFlow2Packets, 0.0, 11.0)),
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)) .
 
   op testSingleFlow10Packets : -> Bool .
-  eq testSingleFlow10Packets = sameResult(
-    getHCSFlowInfo(ixpN, "hcs_sky", singleFlow10Packets, 0.0, 11.0),
-    --- aggregateStats(1, 0.09090909090909091, 10, 5506),
+  eq testSingleFlow10Packets = sameSamples(
+    samplesAtAddress(IXP-DEFAULT-ADDR, collectSamples(singleFlow10Packets, 0.0, 11.0)),
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)) .
 
   op testTwoFlows4Packets : -> Bool .
-  eq testTwoFlows4Packets = sameResult(
-    getHCSFlowInfo(ixpN, "hcs_sky", twoFlows4Packets, 0.0, 11.0),
-    --- aggregateStats(2, 0.18181818181818182, 4, 2330),
+  eq testTwoFlows4Packets = sameSamples(
+    samplesAtAddress(IXP-DEFAULT-ADDR, collectSamples(twoFlows4Packets, 0.0, 11.0)),
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 570.0, expectedSingleFlow2)
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 21), 3460.0, expectedSecondFlow2)) .
 
   op testTwoFlows20Packets : -> Bool .
-  eq testTwoFlows20Packets = sameResult(
-    getHCSFlowInfo(ixpN, "hcs_sky", twoFlows20Packets, 0.0, 11.0),
-    --- aggregateStats(2, 0.18181818181818182, 20, 11536),
+  eq testTwoFlows20Packets = sameSamples(
+    samplesAtAddress(IXP-DEFAULT-ADDR, collectSamples(twoFlows20Packets, 0.0, 11.0)),
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 10), 440.0, expectedSingleFlow10)
     flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 11), 790.0, expectedSecondFlow10)) .
 
   --- Only the reply is observed in [1.0, 3.0). Its Tx is 2.43 s.
   op testWindowRelativeStart : -> Bool .
-  eq testWindowRelativeStart = sameResult(
-    getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 1.0, 3.0),
-     --- aggregateStats(1, 0.0, 1, 911),
+  eq testWindowRelativeStart = sameSamples(
+    samplesAtAddress(IXP-DEFAULT-ADDR, collectSamples(singleFlow2Packets, 1.0, 3.0)),
     flowSample(3.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20), 1430.0,
       flowFeatures(
         0.0, 0, 1, 0, 911,
@@ -281,7 +257,8 @@ mod FLOW-FEATURES-CP4-TEST is
   --- Retain the existing combined-check name for convenience.
   op testAll22 : -> Bool .
   eq testAll22 = testFourFlowCases and testWindowRelativeStart
-    and testRoleSamples and testCollectAllRoles and testSampleMetadata .
+    and testRoleFilter and testRoleSamples and testCollectAllRoles
+    and testCollectWithoutChannel and testCollectRoleWindows and testSampleMetadata .
 
   --- Direct regression checks for the role-based packet filter.
   op testRoleFilter : -> Bool .
@@ -305,14 +282,16 @@ mod FLOW-FEATURES-CP4-TEST is
     and (filterFlowPackets(srvN, featureClient, featureServer,
        tp(1.4, 1.6, infty, false, 200), 1.0, 2.0) == flowSeries(0, nil, nil)) .
 
+  --- Compare the complete collection, including every field at all three roles.
   op testRoleSamples : -> Bool .
   eq testRoleSamples =
-    sameResult(getHCSFlowInfo(cl[0], "hcs_sky", singleFlow2Packets, 0.0, 11.0),
+    sameSamples(collectSamples(singleFlow2Packets, 0.0, 11.0),
+      flowSample(11.0, IXP-DEFAULT-ADDR, fid(featureClient, featureServer, 20),
+        570.0, expectedSingleFlow2)
       flowSample(11.0, featureClient, fid(featureClient, featureServer, 20), 430.0,
         flowFeatures(2240.0, 1, 1, 137, 911,
           137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
-          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2240.0, 0.0, 2240.0)))
-    and sameResult(getHCSFlowInfo(srvN, "hcs_sky", singleFlow2Packets, 0.0, 11.0),
+          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2240.0, 0.0, 2240.0))
       flowSample(11.0, featureServer, fid(featureClient, featureServer, 20), 690.0,
         flowFeatures(1490.0, 1, 1, 137, 911,
           137.0, 0.0, 137.0, 137.0, 911.0, 0.0, 911.0, 911.0,
@@ -344,8 +323,8 @@ mod FLOW-FEATURES-CP4-TEST is
     and (countSamples(collectSamples(twoFlows4Packets, 0.0, 11.0)) == 6)
     and (countSamples(collectSamples(twoFlows20Packets, 0.0, 11.0)) == 6) .
 
-  --- Reverse the fixture endpoints: the test scenario's hcs_sky rule excludes it,
-  --- but the new collector must still compute all three observations.
+  --- Reverse the fixture endpoints: no channel mapping is supplied.
+  --- The collector must still compute all three observations.
   op testCollectWithoutChannel : -> Bool .
   eq testCollectWithoutChannel =
     (countSamples(collectSamples(
@@ -358,6 +337,7 @@ mod FLOW-FEATURES-CP4-TEST is
     (collectSamples(mtFlowMap, 0.0, 11.0) == noFlowSamples)
     and (collectSamples(singleFlow2Packets, 1.0, 2.0) == noFlowSamples)
     and (collectSamples(singleFlow2Packets, 2.0, 1.0) == noFlowSamples)
+    and (collectSamples(singleFlow2Packets, 1.0, 1.0) == noFlowSamples)
     and (countSamples(collectSamples(singleFlow2Packets, 2.2, 2.5)) == 1) .
 
   --- Reject wrong observation addresses/window ends and preserve window-relative
@@ -389,15 +369,15 @@ mod FLOW-FEATURES-CP4-TEST is
 
 endm
 
---- Inspect the aggregate statistics and sample rows for each requested case.
+--- Inspect all IXP/client/server samples for each requested case.
 red in FLOW-FEATURES-CP4-TEST :
-  getHCSFlowInfo(ixpN, "hcs_sky", singleFlow2Packets, 0.0, 11.0) .
+  collectSamples(singleFlow2Packets, 0.0, 11.0) .
 red in FLOW-FEATURES-CP4-TEST :
-  getHCSFlowInfo(ixpN, "hcs_sky", singleFlow10Packets, 0.0, 11.0) .
+  collectSamples(singleFlow10Packets, 0.0, 11.0) .
 red in FLOW-FEATURES-CP4-TEST :
-  getHCSFlowInfo(ixpN, "hcs_sky", twoFlows4Packets, 0.0, 11.0) .
+  collectSamples(twoFlows4Packets, 0.0, 11.0) .
 red in FLOW-FEATURES-CP4-TEST :
-  getHCSFlowInfo(ixpN, "hcs_sky", twoFlows20Packets, 0.0, 11.0) .
+  collectSamples(twoFlows20Packets, 0.0, 11.0) .
 
 --- Each assertion should return Bool: true.
 red in FLOW-FEATURES-CP4-TEST : testSingleFlow2Packets .
