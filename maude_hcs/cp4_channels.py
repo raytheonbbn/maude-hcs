@@ -43,6 +43,18 @@ _ACTOR_ROLES = {
     "ServerHttp": "ServerHttpAdapter",
 }
 
+@dataclass
+class Event:
+    time: str
+    msg: str
+    from_workload: bool = False
+
+    def __str__(self) -> str:
+        return f"[{self.time}, {self.msg}, 0]"
+    
+    def add_noise(self, seed: int):
+        self.time += f" + genRandomX({seed}, 0.0, 0.0001)"
+
 
 @dataclass
 class ChannelEmission:
@@ -56,7 +68,7 @@ class ChannelEmission:
     declarations: list[str] = field(default_factory=list)
     equations: list[str] = field(default_factory=list)
     actors: list[str] = field(default_factory=list)
-    initial_events: list[str] = field(default_factory=list)
+    initial_events: list[Event] = field(default_factory=list)
     source_paths: list[Path] = field(default_factory=list)
     module_names: list[str] = field(default_factory=list)
     # Only the on-wire actors belong here; adapters/UMs are local operations.
@@ -88,7 +100,7 @@ class ChannelEmission:
     def start(self, address: str, content: str, *, sender: bool = True,
               time_seconds: float = 0.0) -> None:
         source = f" from {address}" if sender else ""
-        self.initial_events.append(f"[{time_seconds}, (to {address}{source} : {content}), 0]")
+        self.initial_events.append(Event(f"{time_seconds}", f"(to {address}{source} : {content})"))
 
 
 def _string(value: Any) -> str:

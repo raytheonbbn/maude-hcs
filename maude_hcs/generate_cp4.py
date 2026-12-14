@@ -28,7 +28,7 @@ from typing import Any
 
 from .cp4_config import Cp4Config, Cp4ConfigError, load_cp4_config
 from .cp4_archive import ArchiveInputs, load_archive
-from .cp4_channels import ChannelEmission, emit_channel
+from .cp4_channels import ChannelEmission, emit_channel, Event
 from .convert_markov_json_to_maude_v1 import JsonToMaudeParser
 from .convert_markov_json_to_maude_v2 import MarkovJsonToMaudeConverter
 
@@ -315,7 +315,7 @@ def generate_experiment(
     link_records: dict[str, list[str]] = {addr: [] for addr in server_addrs.values()}
     channels: list[ChannelEmission] = []
     actors: list[ActorDefinition] = []
-    events: list[str] = []
+    events: list[Event] = []
     connections: list[dict[str, Any]] = []
     client_manifest: list[dict[str, Any]] = []
     mastodon_backends: dict[str, ChannelEmission] = {}
@@ -325,6 +325,7 @@ def generate_experiment(
                    *, start_webtunnel=True):
         left_ep, right_ep = prefix + "LeftEp", prefix + "RightEp"
         addresses.update((left_ep, right_ep))
+        
         if kind == "direct":
             if cfg or srv_cfg:
                 raise Cp4ConfigError("direct channels do not accept HCS parameters")
@@ -402,8 +403,7 @@ def generate_experiment(
             emitted = 0
             for time, room, payload in inputs:
                 if offset + time <= duration:
-                    events.append(f"[{number(start + offset + time)}, (to {addr} : "
-                        f"PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)})), 0]")
+                    events.append(Event(f"{number(start + offset + time)}", f"(to {addr} : PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)}))", True))
                     emitted += 1
             copied_csv = f"workloads/{client.name}.csv"
             workload_files[copied_csv] = csv_path.read_bytes()
@@ -421,7 +421,7 @@ def generate_experiment(
                 f"mkIrcUMV2Actor({um}, {quoted(key)}, {addr})",
                 f"IRC workload for {quoted(client.name)}, profile {quoted(client.profile)} "
                 f"from {quoted(library.catalog[op]['source'])}."))
-            events.append(f"[{number(start)}, (to {um} from {um} : burstDelayTO), 0]")
+            events.append(Event(str(number(start)), f"(to {um} from {um} : burstDelayTO)"))
         room_list = " :: ".join(f"makeIrcChannelName({quoted(room)})" for room in rooms)
         nickname = archive.clients[client.name]["nickname"] if archive else client.name
         actor = f"mkIrcClient-cp4({addr}, ({' ; '.join(endpoints)}), {quoted(nickname)}, ({room_list}))"
@@ -432,7 +432,7 @@ def generate_experiment(
             f"withIrcSessions({actor}, {' '.join(sessions[addr])})",
             f"IRC client {quoted(client.name)} on {quoted(client.network)}; {destinations}."))
         registration = archive.registration_times[client.name] if archive else 1.0
-        events.append(f"[{number(registration)}, (to {addr} from {addr} : ClientStartConnect), 0]")
+        events.append(Event(str(number(registration)), f"(to {addr} from {addr} : ClientStartConnect)"))
         client_manifest.append(dict(index=client.index, name=client.name, address=addr, network=client.network,
             node_type=client.node_type, profile=client.profile, user_model=user_model,
             nickname=nickname, registration_time=registration, workload=workload,
@@ -475,7 +475,7 @@ def generate_experiment(
         events.extend(channel.initial_events)
     modules += [model[1] for model in library.models.values()]
     lines = ["--- Generated CP4 experiment. Source parameters and mappings are in the manifest.",
-             "set show advisories off .", "set print attribute off .", "",
+             "set clear rules off .", "set show advisories off .", "set print attribute off .", "",
              "--- Protocol libraries and user models."]
     lines += [f"sload {quoted(str(path))}" for path in dict.fromkeys(sources)]
     for model in library.catalog.values():
@@ -528,20 +528,30 @@ def generate_experiment(
     for actor in actors:
         lines += ["", f"  --- {actor.description}", f"  op {actor.name} : -> Actor .",
                   f"  eq {actor.name} = {actor.expression} ."]
+
+    delay_seed = 0
+    for event in events:
+        if not event.from_workload:
+            event.add_noise(delay_seed)
+            delay_seed += 1
+
     lines += ["", "  --- Initial state.",
-              "  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", "    rCtr(seed:Nat)",
+              "  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", f"    rCtr(seed:Nat + {max(delay_seed-1, 0)})",
               "    mkIrcMonitor(ircMonitorAddr)"]
     lines += [f"    {actor.name}" for actor in actors]
     for channel in channels:
         lines += [f"    {actor}" for actor in channel.actors]
     lines += ["", "    --- Startup and workload events."]
-    lines += ["    " + event for event in events]
+
+    lines += ["    " + str(event) for event in events]
     lines += ["  .", "", "  --- Run timing (absolute simulation seconds).",
               f"  --- Workload start: {number(start)}; conversation duration: {number(duration)}.",
               "  --- cp4Limit = workload start + conversation duration.",
               "  --- Use a distinct name: the DNS library already defines limit.",
               "  op cp4Limit : -> Float .", f"  eq cp4Limit = {number(start + duration)} .",
-              "  op initConfig : -> Config .", f"  eq initConfig = run({{0.0 | nil}} initState({config.input_seed}), cp4Limit) .",
+              "  op initConfig : -> Config .",
+              "  rl[init]: initConfig",
+              "    => run({0.0 | nil} initState(counter), cp4Limit) .",
               "endm", "set print attribute off .", "eof", ""]
     manifest = dict(schema_version=1, source=str(config.source_path), scenario=name, env=config.env,
         input_seed=config.input_seed, conversation_duration=duration, workload_start=start,
