@@ -349,110 +349,216 @@ mod TCP-ANALYTICAL-MODEL is
   eq repeatNat(0, F) = nilNatList .
   eq repeatNat(s(N), F) = F :: repeatNat(N, F) .
 
+  vars flightSegmentIndex flightSize transferSegmentCount previouslySentSegments : Nat .
+  vars baseArrivalTime serializationDelay dataLossProbability
+       rackRecoveryDelay tlpRecoveryDelay : Float .
   op genSSSegs : Nat Nat Nat Nat Float Float -> FloatList .
-  eq genSSSegs(K, F, N, SG, DT, OW) =
-     if K >= F or SG + K + 1 > N then nilFloatList
-     else (DT + float(K) * OW) :: genSSSegs(s(K), F, N, SG, DT, OW) fi .
+  eq genSSSegs(flightSegmentIndex, flightSize, transferSegmentCount, previouslySentSegments,
+               baseArrivalTime, serializationDelay) =
+     if flightSegmentIndex >= flightSize
+        or previouslySentSegments + flightSegmentIndex + 1 > transferSegmentCount
+     then nilFloatList
+     else (baseArrivalTime + float(flightSegmentIndex) * serializationDelay)
+          :: genSSSegs(s(flightSegmentIndex), flightSize, transferSegmentCount,
+                        previouslySentSegments, baseArrivalTime, serializationDelay) fi .
+  --- Index is zero-based within this flight; transferSegmentCount excludes handshakes.
+  --- previouslySentSegments counts data segments sent before this flight.
+  --- baseArrivalTime includes propagation before loss recovery. Time arguments are seconds.
   op genSSSegsTLP : Nat Nat Nat Nat Float Float Float Float Float -> FloatList .
-  eq genSSSegsTLP(K, F, N, SG, DT, OW, PD, DR, DTS) =
-     if K >= F or SG + K + 1 > N then nilFloatList
-     else (DT + float(K) * OW + PD *
-            ((1.0 - powF(PD, sd(F, s(K)))) * DR
-             + powF(PD, sd(F, s(K))) * DTS))
-          :: genSSSegsTLP(s(K), F, N, SG, DT, OW, PD, DR, DTS) fi .
+  eq genSSSegsTLP(flightSegmentIndex, flightSize, transferSegmentCount, previouslySentSegments,
+                  baseArrivalTime, serializationDelay, dataLossProbability,
+                  rackRecoveryDelay, tlpRecoveryDelay) =
+     if flightSegmentIndex >= flightSize
+        or previouslySentSegments + flightSegmentIndex + 1 > transferSegmentCount
+     then nilFloatList
+     else (baseArrivalTime + float(flightSegmentIndex) * serializationDelay
+           + dataLossProbability *
+             ((1.0 - powF(dataLossProbability, sd(flightSize, s(flightSegmentIndex)))) * rackRecoveryDelay
+              + powF(dataLossProbability, sd(flightSize, s(flightSegmentIndex))) * tlpRecoveryDelay))
+          :: genSSSegsTLP(s(flightSegmentIndex), flightSize, transferSegmentCount, previouslySentSegments,
+                          baseArrivalTime, serializationDelay, dataLossProbability,
+                          rackRecoveryDelay, tlpRecoveryDelay) fi .
 
   --- Expected duration of a lossy flight, including reverse ACK loss.
+  vars roundTripTime pathLossProbability noDataLossProbability rackRecoveryProbability
+       singleTailLossProbability multipleTailLossProbability probeRoundTripSuccessProbability
+       probeRoundTripFailureProbability singleTailRecoveryDelay multipleTailRecoveryDelay : Float .
   op lossyFlightTime : Nat Float Float -> Float [memo] .
-  ceq lossyFlightTime(F, RTT0, P) =
-       FP0 * ((1.0 - P) * RTT0 + P * DTS)
-       + PR * (2.0 * RTT0 + RTT0 * rackF) + PTS * DTS + PTM * DTM
-    if OK := (1.0 - P) * (1.0 - P)
-    /\ FAIL := 1.0 - OK
-    /\ DTS := tlpPto(F, RTT0) + OK * RTT0 + FAIL * rtoMinC
-    /\ DTM := tlpPto(F, RTT0) + OK * (2.0 * RTT0) + FAIL * rtoMinC
-    /\ FP0 := powF(1.0 - P, F)
-    /\ PR := max(0.0, (1.0 - P) - FP0)
-    /\ PTS := powF(1.0 - P, sd(F, 1)) * P
-    /\ PTM := max(0.0, P - PTS) .
+  ceq lossyFlightTime(flightSize, roundTripTime, pathLossProbability) =
+       noDataLossProbability * ((1.0 - pathLossProbability) * roundTripTime
+                                + pathLossProbability * singleTailRecoveryDelay)
+       + rackRecoveryProbability * (2.0 * roundTripTime + roundTripTime * rackF)
+       + singleTailLossProbability * singleTailRecoveryDelay
+       + multipleTailLossProbability * multipleTailRecoveryDelay
+    if probeRoundTripSuccessProbability := (1.0 - pathLossProbability) * (1.0 - pathLossProbability)
+    /\ probeRoundTripFailureProbability := 1.0 - probeRoundTripSuccessProbability
+    /\ singleTailRecoveryDelay := tlpPto(flightSize, roundTripTime)
+         + probeRoundTripSuccessProbability * roundTripTime + probeRoundTripFailureProbability * rtoMinC
+    /\ multipleTailRecoveryDelay := tlpPto(flightSize, roundTripTime)
+         + probeRoundTripSuccessProbability * (2.0 * roundTripTime)
+         + probeRoundTripFailureProbability * rtoMinC
+    /\ noDataLossProbability := powF(1.0 - pathLossProbability, flightSize)
+    /\ rackRecoveryProbability := max(0.0, (1.0 - pathLossProbability) - noDataLossProbability)
+    /\ singleTailLossProbability := powF(1.0 - pathLossProbability, sd(flightSize, 1)) * pathLossProbability
+    /\ multipleTailLossProbability := max(0.0, pathLossProbability - singleTailLossProbability) .
 
   --- Unified forward loop mirrors Python's SS and CA updates. The segment
   --- counter uses actual flight size in SS and the window size in CA.
+  vars remainingIterations segmentCursor actualFlightSize congestionWindowSegments
+       nextWindowSegments : Nat .
+  vars flightStartTime congestionWindow maxCongestionWindow timeSinceCongestion senderToIxpDelay
+       ixpToReceiverDelay noLossProbability flightLossProbability expectedFlightDuration
+       slowStartGrowthProbability nextCongestionWindow nextMaxCongestionWindow
+       allPacketsLostProbability partialLossProbability congestionLossProbability
+       nextTimeSinceCongestion renoCongestionWindow noLossCongestionWindow
+       timeoutRecoveryProbability fastRecoveryProbability : Float .
+  vars inSlowStart exitSlowStart : Bool .
+  var pathChannel : ChannelCfg .
+  vars destinationArrivalTimes ixpArrivalTimes flightDestinationTimes flightIxpTimes : FloatList .
+  var perSegmentFlightSizes : NatList .
+  vars flightStatistics nextFlightStatistics : FlightResult .
   op forwardLoop : Nat Nat Nat Float Bool Float Float Float
                    Float Float ChannelCfg FloatList FloatList NatList -> ForwardResult .
-  eq forwardLoop(0, N, SG, DT, INSS, CW, WM, TS, OWD1, OWD2, CC, DST, IXP, FS) =
-     forwardR(DST, IXP, FS, makeTcpState(CW, WM, TS, INSS)) .
-  ceq forwardLoop(s(IT), N, SG, DT, INSS, CW, WM, TS, OWD1, OWD2, CC, DST, IXP, FS) =
-     forwardR(DST, IXP, FS, makeTcpState(CW, WM, TS, INSS))
-    if SG >= N .
+  eq forwardLoop(0, transferSegmentCount, segmentCursor, flightStartTime, inSlowStart,
+                 congestionWindow, maxCongestionWindow, timeSinceCongestion,
+                 senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                 destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes) =
+     forwardR(destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes,
+              makeTcpState(congestionWindow, maxCongestionWindow, timeSinceCongestion, inSlowStart)) .
+  ceq forwardLoop(s(remainingIterations), transferSegmentCount, segmentCursor, flightStartTime, inSlowStart,
+                  congestionWindow, maxCongestionWindow, timeSinceCongestion,
+                  senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                  destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes) =
+     forwardR(destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes,
+              makeTcpState(congestionWindow, maxCongestionWindow, timeSinceCongestion, inSlowStart))
+    if segmentCursor >= transferSegmentCount .
 
-  ceq forwardLoop(s(IT), N, SG, DT, true, CW, WM, TS, OWD1, OWD2, CC, DST, IXP, FS) =
-     forwardLoop(IT, N, SG + F, DT + EDT, not B, CW1, WM1, 0.0,
-                 OWD1, OWD2, CC, DST ++ TD, IXP ++ TI, FS :: repeatNat(F, F))
-    if SG < N
-    /\ W := max(1, f2n(roundF(CW)))
-    /\ F := min(min(W, 1000), sd(N, SG))
-    /\ FR := flightStats(W, CC)
-    /\ P0 := if isNoneProfile(CC) and SG + W > 1000
-              then 1.0 - float(sd(SG + W, 1000)) / float(W) else frP0(FR) fi
-    /\ PL := 1.0 - P0
-    /\ RTT0 := 2.0 * (OWD1 + OWD2)
-    /\ DR := (2.0 * RTT0 + RTT0 * rackF) * (if isNoneProfile(CC) then 5.0e-1 else 1.0 fi)
-    /\ PD := if isNoneProfile(CC) then PL else chLossP(CC) fi
-    /\ OK := (1.0 - PD) * (1.0 - PD)
-    /\ DTS := tlpPto(F, RTT0) + OK * RTT0 + (1.0 - OK) * rtoMinC
-    /\ TD := if isNoneProfile(CC)
-              then genSSSegs(0, F, N, SG, DT + (OWD1 + OWD2) + PD * DR, serDly)
-              else genSSSegsTLP(0, F, N, SG, DT + (OWD1 + OWD2), serDly, PD, DR, DTS) fi
-    /\ TI := if isNoneProfile(CC)
-              then genSSSegs(0, F, N, SG, DT + OWD1 + PD * DR, serDly1)
-              else genSSSegsTLP(0, F, N, SG, DT + OWD1, serDly1, PD, DR, DTS) fi
-    /\ EDT := if isNoneProfile(CC) then P0 * RTT0 + PL * DR
-               else lossyFlightTime(F, RTT0, PD) fi
-    /\ WNEXT := min(W + F, 1000)
-    /\ FR2 := flightStats(WNEXT, CC)
-    /\ B := (frEl(FR) >= 5.0e-1 or frEl(FR2) >= 5.0e-1
-              or SG + F + W > 1000 or min(W, 1000) >= 1000)
-    /\ LP := if PL == 0.0 then frP0(FR2) else P0 fi
-    /\ CW1 := if B then max(2.0, min(LP * float(WNEXT)
-                    + (1.0 - LP) * max(float(W) * cubicB, 2.0), 1000.0))
-               else float(WNEXT) fi
-    /\ WM1 := min(CW1 / cubicB, 1000.0) .
+  ceq forwardLoop(s(remainingIterations), transferSegmentCount, segmentCursor, flightStartTime, true,
+                  congestionWindow, maxCongestionWindow, timeSinceCongestion,
+                  senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                  destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes) =
+     forwardLoop(remainingIterations, transferSegmentCount, segmentCursor + actualFlightSize,
+                 flightStartTime + expectedFlightDuration, not exitSlowStart,
+                 nextCongestionWindow, nextMaxCongestionWindow, 0.0,
+                 senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                 destinationArrivalTimes ++ flightDestinationTimes, ixpArrivalTimes ++ flightIxpTimes,
+                 perSegmentFlightSizes :: repeatNat(actualFlightSize, actualFlightSize))
+    if segmentCursor < transferSegmentCount
+    /\ congestionWindowSegments := max(1, f2n(roundF(congestionWindow)))
+    /\ actualFlightSize := min(min(congestionWindowSegments, 1000), sd(transferSegmentCount, segmentCursor))
+    /\ flightStatistics := flightStats(congestionWindowSegments, pathChannel)
+    /\ noLossProbability := if isNoneProfile(pathChannel) and segmentCursor + congestionWindowSegments > 1000
+                            then 1.0 - float(sd(segmentCursor + congestionWindowSegments, 1000))
+                                       / float(congestionWindowSegments)
+                            else frP0(flightStatistics) fi
+    /\ flightLossProbability := 1.0 - noLossProbability
+    /\ roundTripTime := 2.0 * (senderToIxpDelay + ixpToReceiverDelay)
+    /\ rackRecoveryDelay := (2.0 * roundTripTime + roundTripTime * rackF)
+                            * (if isNoneProfile(pathChannel) then 5.0e-1 else 1.0 fi)
+    /\ dataLossProbability := if isNoneProfile(pathChannel)
+                              then flightLossProbability else chLossP(pathChannel) fi
+    /\ probeRoundTripSuccessProbability := (1.0 - dataLossProbability) * (1.0 - dataLossProbability)
+    /\ tlpRecoveryDelay := tlpPto(actualFlightSize, roundTripTime)
+                           + probeRoundTripSuccessProbability * roundTripTime
+                           + (1.0 - probeRoundTripSuccessProbability) * rtoMinC
+    /\ flightDestinationTimes := if isNoneProfile(pathChannel)
+                                 then genSSSegs(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                                flightStartTime + (senderToIxpDelay + ixpToReceiverDelay)
+                                                + dataLossProbability * rackRecoveryDelay, serDly)
+                                 else genSSSegsTLP(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                                   flightStartTime + (senderToIxpDelay + ixpToReceiverDelay),
+                                                   serDly, dataLossProbability, rackRecoveryDelay,
+                                                   tlpRecoveryDelay) fi
+    /\ flightIxpTimes := if isNoneProfile(pathChannel)
+                         then genSSSegs(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                        flightStartTime + senderToIxpDelay
+                                        + dataLossProbability * rackRecoveryDelay, serDly1)
+                         else genSSSegsTLP(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                           flightStartTime + senderToIxpDelay, serDly1,
+                                           dataLossProbability, rackRecoveryDelay, tlpRecoveryDelay) fi
+    /\ expectedFlightDuration := if isNoneProfile(pathChannel)
+                                 then noLossProbability * roundTripTime + flightLossProbability * rackRecoveryDelay
+                                 else lossyFlightTime(actualFlightSize, roundTripTime, dataLossProbability) fi
+    /\ nextWindowSegments := min(congestionWindowSegments + actualFlightSize, 1000)
+    /\ nextFlightStatistics := flightStats(nextWindowSegments, pathChannel)
+    /\ exitSlowStart := (frEl(flightStatistics) >= 5.0e-1 or frEl(nextFlightStatistics) >= 5.0e-1
+                         or segmentCursor + actualFlightSize + congestionWindowSegments > 1000
+                         or min(congestionWindowSegments, 1000) >= 1000)
+    /\ slowStartGrowthProbability := if flightLossProbability == 0.0
+                                     then frP0(nextFlightStatistics) else noLossProbability fi
+    /\ nextCongestionWindow := if exitSlowStart
+                               then max(2.0, min(slowStartGrowthProbability * float(nextWindowSegments)
+                                    + (1.0 - slowStartGrowthProbability)
+                                      * max(float(congestionWindowSegments) * cubicB, 2.0), 1000.0))
+                               else float(nextWindowSegments) fi
+    /\ nextMaxCongestionWindow := min(nextCongestionWindow / cubicB, 1000.0) .
 
-  ceq forwardLoop(s(IT), N, SG, DT, false, CW, WM, TS, OWD1, OWD2, CC, DST, IXP, FS) =
-     forwardLoop(IT, N, SG + W, DT + EDT, false, CW1, WM1, TS1,
-                 OWD1, OWD2, CC,
-                 DST ++ genSSSegs(0, F, N, SG, DT + (OWD1 + OWD2), serDly),
-                 IXP ++ genSSSegs(0, F, N, SG, DT + OWD1, serDly1),
-                 FS :: repeatNat(F, F))
-    if SG < N
-    /\ W := max(1, f2n(roundF(CW)))
-    /\ F := min(W, sd(N, SG))
-    /\ FR := flightStats(W, CC)
-    /\ P0 := if isNoneProfile(CC) and W > 1000 and W > f2n(roundF(WM))
-              then max(0.0, 1.0 - float(sd(W, 1000)) / float(W)) else frP0(FR) fi
-    /\ PA := if isNoneProfile(CC) and W > 1000 and W > f2n(roundF(WM))
-              then 0.0 else frPa(FR) fi
-    /\ PP := max(0.0, 1.0 - P0 - PA)
-    /\ RTT0 := 2.0 * (OWD1 + OWD2)
-    /\ P := chLossP(CC)
-    /\ EDT := max((if isNoneProfile(CC) then float(W) else float(F) fi) * serDly,
-                   if isNoneProfile(CC)
-                   then P0 * RTT0 + PP * (2.0 * RTT0 + RTT0 * rackF) + PA * rtoMinC
-                   else lossyFlightTime(F, RTT0, P) fi)
-    /\ PLOSS := PP + PA
-    /\ WM1 := if PLOSS > 1.0e-15 then (1.0 - PLOSS) * WM + PLOSS * CW else WM fi
-    /\ TS1 := if PLOSS > 1.0e-15 then (1.0 - PLOSS) * (TS + EDT) else TS + EDT fi
-    /\ WRENO := CW + float(F) / max(1.0, CW)
-    /\ WNO := max(cubicW(TS1, WM1), WRENO)
-    /\ PRTO := if isNoneProfile(CC) then PA else PA * (1.0 - (1.0 - P) * (1.0 - P)) fi
-    /\ PFAST := if isNoneProfile(CC) then PP else max(0.0, (1.0 - P0) - PRTO) fi
-    /\ CW1 := max(2.0, min(P0 * WNO + PFAST * (CW * cubicB) + PRTO * 1.0, 1000.0)) .
+  ceq forwardLoop(s(remainingIterations), transferSegmentCount, segmentCursor, flightStartTime, false,
+                  congestionWindow, maxCongestionWindow, timeSinceCongestion,
+                  senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                  destinationArrivalTimes, ixpArrivalTimes, perSegmentFlightSizes) =
+     forwardLoop(remainingIterations, transferSegmentCount, segmentCursor + congestionWindowSegments,
+                 flightStartTime + expectedFlightDuration, false,
+                 nextCongestionWindow, nextMaxCongestionWindow, nextTimeSinceCongestion,
+                 senderToIxpDelay, ixpToReceiverDelay, pathChannel,
+                 destinationArrivalTimes ++ genSSSegs(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                                       flightStartTime + (senderToIxpDelay + ixpToReceiverDelay),
+                                                       serDly),
+                 ixpArrivalTimes ++ genSSSegs(0, actualFlightSize, transferSegmentCount, segmentCursor,
+                                               flightStartTime + senderToIxpDelay, serDly1),
+                 perSegmentFlightSizes :: repeatNat(actualFlightSize, actualFlightSize))
+    if segmentCursor < transferSegmentCount
+    /\ congestionWindowSegments := max(1, f2n(roundF(congestionWindow)))
+    /\ actualFlightSize := min(congestionWindowSegments, sd(transferSegmentCount, segmentCursor))
+    /\ flightStatistics := flightStats(congestionWindowSegments, pathChannel)
+    /\ noLossProbability := if isNoneProfile(pathChannel) and congestionWindowSegments > 1000
+                               and congestionWindowSegments > f2n(roundF(maxCongestionWindow))
+                            then max(0.0, 1.0 - float(sd(congestionWindowSegments, 1000))
+                                               / float(congestionWindowSegments))
+                            else frP0(flightStatistics) fi
+    /\ allPacketsLostProbability := if isNoneProfile(pathChannel) and congestionWindowSegments > 1000
+                                       and congestionWindowSegments > f2n(roundF(maxCongestionWindow))
+                                    then 0.0 else frPa(flightStatistics) fi
+    /\ partialLossProbability := max(0.0, 1.0 - noLossProbability - allPacketsLostProbability)
+    /\ roundTripTime := 2.0 * (senderToIxpDelay + ixpToReceiverDelay)
+    /\ pathLossProbability := chLossP(pathChannel)
+    /\ expectedFlightDuration := max((if isNoneProfile(pathChannel)
+                                      then float(congestionWindowSegments) else float(actualFlightSize) fi) * serDly,
+                                     if isNoneProfile(pathChannel)
+                                     then noLossProbability * roundTripTime
+                                          + partialLossProbability * (2.0 * roundTripTime + roundTripTime * rackF)
+                                          + allPacketsLostProbability * rtoMinC
+                                     else lossyFlightTime(actualFlightSize, roundTripTime, pathLossProbability) fi)
+    /\ congestionLossProbability := partialLossProbability + allPacketsLostProbability
+    /\ nextMaxCongestionWindow := if congestionLossProbability > 1.0e-15
+                                  then (1.0 - congestionLossProbability) * maxCongestionWindow
+                                       + congestionLossProbability * congestionWindow
+                                  else maxCongestionWindow fi
+    /\ nextTimeSinceCongestion := if congestionLossProbability > 1.0e-15
+                                  then (1.0 - congestionLossProbability) * (timeSinceCongestion + expectedFlightDuration)
+                                  else timeSinceCongestion + expectedFlightDuration fi
+    /\ renoCongestionWindow := congestionWindow + float(actualFlightSize) / max(1.0, congestionWindow)
+    /\ noLossCongestionWindow := max(cubicW(nextTimeSinceCongestion, nextMaxCongestionWindow), renoCongestionWindow)
+    /\ timeoutRecoveryProbability := if isNoneProfile(pathChannel)
+                                     then allPacketsLostProbability
+                                     else allPacketsLostProbability
+                                          * (1.0 - (1.0 - pathLossProbability) * (1.0 - pathLossProbability)) fi
+    /\ fastRecoveryProbability := if isNoneProfile(pathChannel)
+                                  then partialLossProbability
+                                  else max(0.0, (1.0 - noLossProbability) - timeoutRecoveryProbability) fi
+    /\ nextCongestionWindow := max(2.0, min(noLossProbability * noLossCongestionWindow
+                                          + fastRecoveryProbability * (congestionWindow * cubicB)
+                                          + timeoutRecoveryProbability * 1.0, 1000.0)) .
 
   --- Receiver-window growth is independent of sender slow start. Preserve
   --- Python's 72..264 segment/loss heuristic, including ties-to-even rounding.
+  var remainingTerms : Nat .
+  vars survivalProbability survivalWeight accumulatedSum : Float .
   op growSurvivalSum : Nat Float Float Float -> Float .
-  eq growSurvivalSum(0, P, DT, OW) = OW .
-  eq growSurvivalSum(s(N), P, DT, OW) = growSurvivalSum(N, P, DT * P, OW + DT * P) .
+  eq growSurvivalSum(0, survivalProbability, survivalWeight, accumulatedSum) = accumulatedSum .
+  eq growSurvivalSum(s(remainingTerms), survivalProbability, survivalWeight, accumulatedSum) =
+     growSurvivalSum(remainingTerms, survivalProbability, survivalWeight * survivalProbability,
+                     accumulatedSum + survivalWeight * survivalProbability) .
   op receiverGrowEnd : Float -> Nat [memo] .
   eq receiverGrowEnd(P) =
      if P <= 1.0e-10 then 264
@@ -473,38 +579,80 @@ mod TCP-ANALYTICAL-MODEL is
   eq decQuick(s(Q)) = Q .
   op prependAck : Float Nat AckResult -> AckResult .
   eq prependAck(AT, F, ackR(AE, Q, COUNT)) = ackR(ackCons(AT, F, AE), Q, COUNT) .
+  vars receivedSegmentIndex quickacksLeft pendingFlightSize receiverGrowthEndSegment
+       quickacksAfterIdle quickacksForSegment : Nat .
+  vars hasPreviousReceiveTime ackPending : Bool .
+  vars previousReceiveTime receiverTime delayedAckDeadline arrivalTime effectiveArrivalTime : Float .
+  var remainingArrivalTimes : FloatList .
+  var remainingFlightSizes : NatList .
   op ackLoop : FloatList NatList Nat Nat Bool Float Float Bool Float Nat Nat -> AckResult .
-  eq ackLoop(nilFloatList, nilNatList, K, Q, HP, PREV, RUN, PENDING, DEAD, PF, GROW) =
-     if PENDING then ackR(ackCons(DEAD, PF, noAckEvents), decQuick(Q), sd(K, 1))
-     else ackR(noAckEvents, Q, sd(K, 1)) fi .
-  ceq ackLoop(T1 :: FL, F :: FLS, K, Q, HP, PREV, RUN, true, DEAD, PF, GROW) =
-     prependAck(DEAD, PF,
-       ackLoop(T1 :: FL, F :: FLS, K, decQuick(Q), HP, PREV, RUN, false, 0.0, 0, GROW))
-    if DEAD < max(RUN, T1) .
-  ceq ackLoop(T1 :: FL, F :: FLS, K, Q, HP, PREV, RUN, PENDING, DEAD, PF, GROW) =
-     if QN > 0 or PENDING
-     then prependAck(AT, F,
-            ackLoop(FL, FLS, s(K), decQuick(QN), true, AT, AT, false, 0.0, 0, GROW))
-     else ackLoop(FL, FLS, s(K), QN, true, AT, AT, true, AT + delackMinC, F, GROW) fi
-    if (not PENDING or not (DEAD < max(RUN, T1)))
-    /\ AT := max(RUN, T1)
-    /\ QR := if HP and AT - PREV > rtoMinC then 16 else Q fi
-    /\ QN := if K > 72 and K <= GROW then max(QR, 1) else QR fi .
+  eq ackLoop(nilFloatList, nilNatList, receivedSegmentIndex, quickacksLeft, hasPreviousReceiveTime,
+             previousReceiveTime, receiverTime, ackPending, delayedAckDeadline, pendingFlightSize,
+             receiverGrowthEndSegment) =
+     if ackPending
+     then ackR(ackCons(delayedAckDeadline, pendingFlightSize, noAckEvents),
+               decQuick(quickacksLeft), sd(receivedSegmentIndex, 1))
+     else ackR(noAckEvents, quickacksLeft, sd(receivedSegmentIndex, 1)) fi .
+  ceq ackLoop(arrivalTime :: remainingArrivalTimes, flightSize :: remainingFlightSizes, receivedSegmentIndex,
+              quickacksLeft, hasPreviousReceiveTime, previousReceiveTime, receiverTime, true,
+              delayedAckDeadline, pendingFlightSize, receiverGrowthEndSegment) =
+     prependAck(delayedAckDeadline, pendingFlightSize,
+       ackLoop(arrivalTime :: remainingArrivalTimes, flightSize :: remainingFlightSizes, receivedSegmentIndex,
+           decQuick(quickacksLeft), hasPreviousReceiveTime, previousReceiveTime, receiverTime, false, 0.0, 0,
+           receiverGrowthEndSegment))
+    if delayedAckDeadline < max(receiverTime, arrivalTime) .
+  ceq ackLoop(arrivalTime :: remainingArrivalTimes, flightSize :: remainingFlightSizes, receivedSegmentIndex,
+              quickacksLeft, hasPreviousReceiveTime, previousReceiveTime, receiverTime, ackPending,
+              delayedAckDeadline, pendingFlightSize, receiverGrowthEndSegment) =
+     if quickacksForSegment > 0 or ackPending
+     then prependAck(effectiveArrivalTime, flightSize,
+            ackLoop(remainingArrivalTimes, remainingFlightSizes, s(receivedSegmentIndex),
+                decQuick(quickacksForSegment), true, effectiveArrivalTime, effectiveArrivalTime, false, 0.0, 0,
+                receiverGrowthEndSegment))
+     else ackLoop(remainingArrivalTimes, remainingFlightSizes, s(receivedSegmentIndex), quickacksForSegment, true,
+         effectiveArrivalTime, effectiveArrivalTime, true, effectiveArrivalTime + delackMinC, flightSize,
+         receiverGrowthEndSegment) fi
+    if (not ackPending or not (delayedAckDeadline < max(receiverTime, arrivalTime)))
+    /\ effectiveArrivalTime := max(receiverTime, arrivalTime)
+    /\ quickacksAfterIdle := if hasPreviousReceiveTime
+                               and effectiveArrivalTime - previousReceiveTime > rtoMinC
+                            then 16 else quickacksLeft fi
+    /\ quickacksForSegment := if receivedSegmentIndex > 72
+                                and receivedSegmentIndex <= receiverGrowthEndSegment
+                             then max(quickacksAfterIdle, 1) else quickacksAfterIdle fi .
 
   --- Recover ACK coverage backwards across all flight boundaries. Reverse
   --- loss delays effective coverage; it preserves Python's emitted-ACK slots.
+  vars ackDepartureTime receiverHopLossProbability effectiveIxpAckDepartureTime
+       effectiveSenderAckDepartureTime nextIxpAckCoverageTime nextSenderAckCoverageTime
+       probeRecoveryTime ixpRecoveryTime senderRecoveryTime : Float .
+  var remainingAckEvents : AckEvents .
+  vars ixpAckArrivalTimes senderAckArrivalTimes : FloatList .
+  var hasLaterAck : Bool .
   op recoverAcks : AckEvents Float Float Float Float Float -> ReverseResult .
-  eq recoverAcks(noAckEvents, OWD1, OWD2, P, PD, RTT0) =
+  eq recoverAcks(noAckEvents, senderToIxpDelay, ixpToReceiverDelay, pathLossProbability,
+                 receiverHopLossProbability, roundTripTime) =
      revR(nilFloatList, nilFloatList, 0.0, 0.0, false) .
-  ceq recoverAcks(ackCons(AT, F, AE), OWD1, OWD2, P, PD, RTT0) =
-     revR((EI + OWD2) :: AI, (ES + (OWD1 + OWD2)) :: AS, EI, ES, true)
-    if revR(AI, AS, NI, NS, HP) := recoverAcks(AE, OWD1, OWD2, P, PD, RTT0)
-    /\ OK := (1.0 - P) * (1.0 - P)
-    /\ REC := AT + tlpPto(max(1, F), RTT0) + OK * RTT0 + (1.0 - OK) * rtoMinC
-    /\ RI := if HP then min(NI, REC) else REC fi
-    /\ RS := if HP then min(NS, REC) else REC fi
-    /\ EI := (1.0 - PD) * AT + PD * RI
-    /\ ES := (1.0 - P) * AT + P * RS .
+  ceq recoverAcks(ackCons(ackDepartureTime, flightSize, remainingAckEvents), senderToIxpDelay, ixpToReceiverDelay,
+                  pathLossProbability, receiverHopLossProbability, roundTripTime) =
+     revR((effectiveIxpAckDepartureTime + ixpToReceiverDelay) :: ixpAckArrivalTimes,
+         (effectiveSenderAckDepartureTime + (senderToIxpDelay + ixpToReceiverDelay)) :: senderAckArrivalTimes,
+         effectiveIxpAckDepartureTime, effectiveSenderAckDepartureTime, true)
+    if revR(ixpAckArrivalTimes, senderAckArrivalTimes, nextIxpAckCoverageTime, nextSenderAckCoverageTime,
+        hasLaterAck) := recoverAcks(remainingAckEvents, senderToIxpDelay, ixpToReceiverDelay, pathLossProbability,
+                   receiverHopLossProbability, roundTripTime)
+    /\ probeRoundTripSuccessProbability := (1.0 - pathLossProbability) * (1.0 - pathLossProbability)
+    /\ probeRecoveryTime := ackDepartureTime + tlpPto(max(1, flightSize), roundTripTime)
+                             + probeRoundTripSuccessProbability * roundTripTime
+                             + (1.0 - probeRoundTripSuccessProbability) * rtoMinC
+    /\ ixpRecoveryTime := if hasLaterAck
+                           then min(nextIxpAckCoverageTime, probeRecoveryTime) else probeRecoveryTime fi
+    /\ senderRecoveryTime := if hasLaterAck
+                              then min(nextSenderAckCoverageTime, probeRecoveryTime) else probeRecoveryTime fi
+    /\ effectiveIxpAckDepartureTime := (1.0 - receiverHopLossProbability) * ackDepartureTime
+                                       + receiverHopLossProbability * ixpRecoveryTime
+    /\ effectiveSenderAckDepartureTime := (1.0 - pathLossProbability) * ackDepartureTime
+                                          + pathLossProbability * senderRecoveryTime .
 
   sort TimelineResult .
   op tlR : FloatList FloatList FloatList FloatList AttributeSet -> TimelineResult [ctor] .
