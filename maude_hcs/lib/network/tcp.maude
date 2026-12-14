@@ -76,7 +76,7 @@ mod TCP-ANALYTICAL-MODEL is
 
   --- Float -> Nat  (floor, non-negative)
   --- Uses iterative subtraction; safe for values up to ~10000.
-  op f2n : Float -> Nat .
+  op f2n : Float -> Nat [memo] .
   eq f2n(X:Float) =
      if X:Float < 5.0e-1 then 0
      else s(f2n(X:Float - 1.0))
@@ -90,7 +90,7 @@ mod TCP-ANALYTICAL-MODEL is
      fi .
 
   --- Round a Float to nearest integer (as Float)
-  op roundF : Float -> Float .
+  op roundF : Float -> Float [memo] .
   eq roundF(X:Float) =
      if X:Float - floor(X:Float) == 5.0e-1
      then (if f2n(floor(X:Float)) rem 2 == 0
@@ -98,7 +98,7 @@ mod TCP-ANALYTICAL-MODEL is
      else floor(X:Float + 5.0e-1) fi .
 
   --- Cube root (positive values only; returns 0 for <= 0)
-  op cbrt : Float -> Float .
+  op cbrt : Float -> Float [memo] .
   eq cbrt(X:Float) =
      if X:Float > 0.0
      then exp(log(X:Float) / 3.0)
@@ -106,7 +106,7 @@ mod TCP-ANALYTICAL-MODEL is
      fi .
 
   --- Power function for Float base and Nat exponent (binary exponentiation)
-  op powF : Float Nat -> Float .
+  op powF : Float Nat -> Float [memo] .
   eq powF(X:Float, 0) = 1.0 .
   eq powF(X:Float, 1) = X:Float .
   ceq powF(X:Float, N:Nat) =
@@ -145,7 +145,7 @@ mod TCP-ANALYTICAL-MODEL is
   op delackMinC : -> Float .  eq delackMinC = 4.0e-2 .
 
   --- Linux RFC 8985 Tail Loss Probe Timeout (PTO) for a flight of W segments
-  op tlpPto : Nat Float -> Float .
+  op tlpPto : Nat Float -> Float [memo] .
   eq tlpPto(W:Nat, RTT0:Float) =
      if W:Nat <= 1
      then max(2.0 * RTT0, 1.5 * RTT0 + delackMinC)
@@ -176,7 +176,7 @@ mod TCP-ANALYTICAL-MODEL is
 
   --- Compose two independent cascaded hops into an end-to-end path
   --- p_e2e = 1 - (1 - p1) * (1 - p2)
-  op composeChannels : ChannelCfg ChannelCfg -> ChannelCfg .
+  op composeChannels : ChannelCfg ChannelCfg -> ChannelCfg [memo] .
   eq composeChannels(chCfg(P1:Float), chCfg(P2:Float)) =
      chCfg(clip01(1.0 - (1.0 - P1:Float) * (1.0 - P2:Float))) .
 
@@ -228,7 +228,7 @@ mod TCP-ANALYTICAL-MODEL is
   ---   P0 = (1 - p)^W       (probability of zero losses)
   ---   Pa = p^W             (probability of all packets lost)
   ---   El = W * p           (expected number of losses)
-  op flightStats : Nat ChannelCfg -> FlightResult .
+  op flightStats : Nat ChannelCfg -> FlightResult [memo] .
   eq flightStats(0, CC) = fr(1.0, 0.0, 0.0) .
   ceq flightStats(W:Nat, chCfg(P:Float)) =
      fr(1.0, 0.0, 0.0)
@@ -353,7 +353,7 @@ mod TCP-ANALYTICAL-MODEL is
           :: genSSSegsTLP(s(K), F, N, SG, DT, OW, PD, DR, DTS) fi .
 
   --- Expected duration of a lossy flight, including reverse ACK loss.
-  op lossyFlightTime : Nat Float Float -> Float .
+  op lossyFlightTime : Nat Float Float -> Float [memo] .
   ceq lossyFlightTime(F, RTT0, P) =
        FP0 * ((1.0 - P) * RTT0 + P * DTS)
        + PR * (2.0 * RTT0 + RTT0 * rackF) + PTS * DTS + PTM * DTM
@@ -444,7 +444,7 @@ mod TCP-ANALYTICAL-MODEL is
   op growSurvivalSum : Nat Float Float Float -> Float .
   eq growSurvivalSum(0, P, DT, OW) = OW .
   eq growSurvivalSum(s(N), P, DT, OW) = growSurvivalSum(N, P, DT * P, OW + DT * P) .
-  op receiverGrowEnd : Float -> Nat .
+  op receiverGrowEnd : Float -> Nat [memo] .
   eq receiverGrowEnd(P) =
      if P <= 1.0e-10 then 264
      else 72 + 2 * f2n(roundF(growSurvivalSum(192, 1.0 - P, 1.0, 0.0) / 2.0)) fi .
@@ -556,7 +556,7 @@ mod TCP-ANALYTICAL-MODEL is
                              0.0, false, 0.0, 0, receiverGrowEnd(chLossP(CC_PATH)))
     /\ revR(AI, AS, EI, ES, B) := recoverAcks(AE, OWD1, OWD2, P, PD, 2.0 * (OWD1 + OWD2)) .
 
-  op buildTimelineAt : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet Float -> TimelineResult .
+  op buildTimelineAt : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet Float -> TimelineResult [memo] .
   eq buildTimelineAt(N, OWD1, OWD2, CC1, CC2, true, ST, NOW) =
      finishTimeline(forwardLoop(100000, N, 0, 4.0 * (OWD1 + OWD2), true,
                                 10.0, 10.0 / cubicB, 0.0, OWD1, OWD2,
