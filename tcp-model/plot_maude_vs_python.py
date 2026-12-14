@@ -29,6 +29,12 @@ def _finite_float(value, label):
     return number
 
 
+def _received_segments(value):
+    if type(value) is not int or value < 0:
+        raise ValueError('received_segments must be a nonnegative integer')
+    return value
+
+
 def _evaluate_maude_transfer(request):
     """Evaluate and decode one transfer; shared by both Python execution paths."""
     import maude
@@ -50,13 +56,14 @@ def _evaluate_maude_transfer(request):
     state = request['state']
     state_term = 'initTcpState'
     if state is not None:
-        state_term = 'makeTcpState({}, {}, {}, {}, {}, {}, {})'.format(
+        state_term = 'makeTcpState({}, {}, {}, {}, {}, {}, {}, {})'.format(
             literal(state['cwnd'], 'cwnd'), literal(state['w_max'], 'w_max'),
             literal(state['t_since'], 't_since'),
             'true' if state['in_slow_start'] else 'false',
             literal(-1.0 if state['last_send_time'] is None else state['last_send_time'], 'last_send_time'),
             literal(-1.0 if state['last_ack_time'] is None else state['last_ack_time'], 'last_ack_time'),
-            literal(-1.0 if state.get('quickacks_left') is None else state['quickacks_left'], 'quickacks_left'))
+            literal(-1.0 if state.get('quickacks_left') is None else state['quickacks_left'], 'quickacks_left'),
+            _received_segments(state.get('received_segments', 0)))
     def link(drop_p):
         return '(dropP: {}, oneWayDelay: {})'.format(
             literal(drop_p, 'drop_p'),
@@ -98,12 +105,17 @@ def _evaluate_maude_transfer(request):
             if str(values[0]) not in ('true', 'false'):
                 raise RuntimeError(f'Unreduced slow-start state: {values[0]}')
             fields[name] = str(values[0]) == 'true'
+        elif name == 'receivedSegments:_':
+            try:
+                fields[name] = _received_segments(int(str(values[0])))
+            except ValueError as exc:
+                raise RuntimeError(f'Invalid received-segment count: {values[0]}') from exc
         else:
             fields[name] = _finite_float(str(values[0]), name)
     expected = {'cwnd:_', 'wMax:_', 'tSince:_', 'inSS:_', 'lastSend:_', 'lastAck:_',
-                'quickacksLeft:_'}
+                'quickacksLeft:_', 'receivedSegments:_'}
     if set(fields) != expected:
-        raise RuntimeError(f'Expected seven TCP state fields; received {sorted(fields)}')
+        raise RuntimeError(f'Expected eight TCP state fields; received {sorted(fields)}')
     quick = fields['quickacksLeft:_']
     if quick != -1.0 and (quick < 0.0 or not quick.is_integer()):
         raise RuntimeError(f'Invalid receiver QuickACK budget: {quick}')
@@ -131,6 +143,7 @@ def _evaluate_maude_transfer(request):
             'last_send_time': None if fields['lastSend:_'] < 0.0 else fields['lastSend:_'],
             'last_ack_time': None if fields['lastAck:_'] < 0.0 else fields['lastAck:_'],
             'quickacks_left': None if quick < 0.0 else int(quick),
+            'received_segments': fields['receivedSegments:_'],
         },
     }
 
@@ -185,6 +198,8 @@ def get_maude_timeline(profile, num_bytes, is_new=True, state=None, *, start_tim
         request['state'] = {name: getattr(state, name) for name in (
             'cwnd', 'w_max', 't_since', 'in_slow_start', 'last_send_time', 'last_ack_time',
             'quickacks_left')}
+        request['state']['received_segments'] = _received_segments(
+            getattr(state, 'received_segments', 0))
     binding_available = importlib.util.find_spec('maude') is not None
     if backend == 'binding' and not binding_available:
         raise RuntimeError('The selected Python interpreter cannot import maude')
@@ -216,7 +231,7 @@ REL_TOL = 1.0e-9
 STATE_FIELDS = (
     'cwnd', 'w_max', 't_since', 'in_slow_start',
     'last_send_time', 'last_ack_time',
-    'quickacks_left',
+    'quickacks_left', 'received_segments',
 )
 MSS_BYTES = 1448
 
@@ -308,7 +323,7 @@ def _compare_transfer(py_times, py_state, md_times, md_state, *,
         elif py_value is None or md_value is None:
             equal = (field in ('last_send_time', 'last_ack_time', 'quickacks_left')
                      and py_value is None and md_value is None)
-        elif field == 'quickacks_left':
+        elif field in ('quickacks_left', 'received_segments'):
             equal = (type(py_value) is int and type(md_value) is int
                      and py_value >= 0 and py_value == md_value)
         else:
@@ -324,7 +339,7 @@ def _compare_transfer(py_times, py_state, md_times, md_state, *,
 
 
 def compare_timelines(python, maude, *, num_bytes, is_new, label):
-    """Check every packet timestamp/size and all seven retained state fields."""
+    """Check every packet timestamp/size and all eight retained state fields."""
     count = _segment_count(num_bytes)
     max_diff = _compare_transfer(
         python['destination_times'], python['state'],
@@ -365,7 +380,7 @@ def check_case(profile, num_bytes, *, is_new, start_time, state=None,
                                  is_new=is_new, label=label)
     data_acks = len(python['ack_sender_times']) - (4 if is_new else 0)
     print(f'PASS {label}: {data_acks} data ACKs; max packet-time difference '
-          f'{max_diff:.6e} s; all packet sizes and seven state fields agree')
+          f'{max_diff:.6e} s; all packet sizes and eight state fields agree')
     return python, maude
 
 

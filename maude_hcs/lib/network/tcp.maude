@@ -244,7 +244,7 @@ mod TCP-ANALYTICAL-MODEL is
 
 
 
-  --- TCP state persists the receiver QuickACK budget across transfers.
+  --- TCP state persists receiver QuickACK budget and data-segment count across transfers.
   --- -1 represents an unspecified Python None budget/timestamp.
   op cwnd:_ : Float -> Attribute [ctor] .
   op wMax:_ : Float -> Attribute [ctor] .
@@ -253,11 +253,12 @@ mod TCP-ANALYTICAL-MODEL is
   op lastSend:_ : Float -> Attribute [ctor] .
   op lastAck:_ : Float -> Attribute [ctor] .
   op quickacksLeft:_ : Float -> Attribute [ctor] .
+  op receivedSegments:_ : Nat -> Attribute [ctor] .
 
   vars CW WM TS LS LA QF NOW OWD1 OWD2 OW RTT0 P PA PP
        DT DR PD OK FAIL DTS DTM FP0 PR PTS PTM CW1 WM1 TS1
        PLOSS WRENO WNO PRTO PFAST EDT : Float .
-  vars N SG W F WNEXT IT K Q QR QN PF GROW : Nat .
+  vars N SG W F WNEXT IT K Q QR QN PF GROW COUNT : Nat .
   vars B INSS ISNEW HP PENDING : Bool .
   vars attrs attrs0 attrs1 ST ST1 : AttributeSet .
   vars DST IXP TD TI FL AL AI AS : FloatList .
@@ -267,16 +268,20 @@ mod TCP-ANALYTICAL-MODEL is
   op makeTcpState : Float Float Float Bool -> AttributeSet .
   op makeTcpState : Float Float Float Bool Float Float -> AttributeSet .
   op makeTcpState : Float Float Float Bool Float Float Float -> AttributeSet .
+  op makeTcpState : Float Float Float Bool Float Float Float Nat -> AttributeSet .
   eq makeTcpState(CW, WM, TS, B) = makeTcpState(CW, WM, TS, B, -1.0, -1.0) .
   eq makeTcpState(CW, WM, TS, B, LS, LA) = makeTcpState(CW, WM, TS, B, LS, LA, -1.0) .
   eq makeTcpState(CW, WM, TS, B, LS, LA, QF) =
+     makeTcpState(CW, WM, TS, B, LS, LA, QF, 0) .
+  eq makeTcpState(CW, WM, TS, B, LS, LA, QF, COUNT) =
      (cwnd: CW,
       wMax: WM,
       tSince: TS,
       inSS: B,
       lastSend: LS,
       lastAck: LA,
-      quickacksLeft: QF) .
+      quickacksLeft: QF,
+      receivedSegments: COUNT) .
   op initTcpState : -> AttributeSet .
   eq initTcpState = makeTcpState(10.0, 10.0 / cubicB, 0.0, true) .
 
@@ -298,6 +303,9 @@ mod TCP-ANALYTICAL-MODEL is
   op getQuickacksLeft : AttributeSet -> Float .
   eq getQuickacksLeft((attrs, quickacksLeft: QF)) = QF .
   eq getQuickacksLeft(attrs) = -1.0 [owise] .
+  op getReceivedSegments : AttributeSet -> Nat .
+  eq getReceivedSegments((attrs, receivedSegments: COUNT)) = COUNT .
+  eq getReceivedSegments(attrs) = 0 [owise] .
   op stateStartTime : AttributeSet -> Float .
   eq stateStartTime(attrs) = max(0.0, getLastAck(attrs)) .
 
@@ -310,6 +318,7 @@ mod TCP-ANALYTICAL-MODEL is
   eq clearTcpState((attrs, lastSend: LS)) = clearTcpState(attrs) .
   eq clearTcpState((attrs, lastAck: LA)) = clearTcpState(attrs) .
   eq clearTcpState((attrs, quickacksLeft: QF)) = clearTcpState(attrs) .
+  eq clearTcpState((attrs, receivedSegments: COUNT)) = clearTcpState(attrs) .
   eq clearTcpState(attrs) = attrs [owise] .
   op updateTcpState : AttributeSet AttributeSet -> AttributeSet .
   eq updateTcpState(attrs0, attrs1) = (clearTcpState(attrs0), attrs1) .
@@ -327,7 +336,7 @@ mod TCP-ANALYTICAL-MODEL is
                     max(1.0, min(WM, 1000.0)),
                     if B then 0.0 else TS fi,
                     if B then true else INSS fi,
-                    LS, LA, getQuickacksLeft(attrs)))
+                    LS, LA, getQuickacksLeft(attrs), getReceivedSegments(attrs)))
     if CW1 := max(2.0, min(CW, 1000.0))
     /\ B := (LS >= 0.0 and LA >= 0.0 and NOW >= LA and NOW - LS > rtoMinC) .
   eq prepareTcpStateForSend(ST, NOW) =
@@ -453,7 +462,8 @@ mod TCP-ANALYTICAL-MODEL is
   sort AckEvents AckResult ReverseResult .
   op noAckEvents : -> AckEvents [ctor] .
   op ackCons : Float Nat AckEvents -> AckEvents [ctor] .
-  op ackR : AckEvents Nat -> AckResult [ctor] .
+  --- ACK events, remaining QuickACK budget, cumulative received data segments.
+  op ackR : AckEvents Nat Nat -> AckResult [ctor] .
   op revR : FloatList FloatList Float Float Bool -> ReverseResult [ctor] .
   vars AE : AckEvents .
   var AR : AckResult .
@@ -462,10 +472,11 @@ mod TCP-ANALYTICAL-MODEL is
   eq decQuick(0) = 0 .
   eq decQuick(s(Q)) = Q .
   op prependAck : Float Nat AckResult -> AckResult .
-  eq prependAck(AT, F, ackR(AE, Q)) = ackR(ackCons(AT, F, AE), Q) .
+  eq prependAck(AT, F, ackR(AE, Q, COUNT)) = ackR(ackCons(AT, F, AE), Q, COUNT) .
   op ackLoop : FloatList NatList Nat Nat Bool Float Float Bool Float Nat Nat -> AckResult .
   eq ackLoop(nilFloatList, nilNatList, K, Q, HP, PREV, RUN, PENDING, DEAD, PF, GROW) =
-     if PENDING then ackR(ackCons(DEAD, PF, noAckEvents), decQuick(Q)) else ackR(noAckEvents, Q) fi .
+     if PENDING then ackR(ackCons(DEAD, PF, noAckEvents), decQuick(Q), sd(K, 1))
+     else ackR(noAckEvents, Q, sd(K, 1)) fi .
   ceq ackLoop(T1 :: FL, F :: FLS, K, Q, HP, PREV, RUN, true, DEAD, PF, GROW) =
      prependAck(DEAD, PF,
        ackLoop(T1 :: FL, F :: FLS, K, decQuick(Q), HP, PREV, RUN, false, 0.0, 0, GROW))
@@ -520,7 +531,7 @@ mod TCP-ANALYTICAL-MODEL is
                          lastSend: LS, lastAck: LA),
            makeTcpState(CW, WM, TS, INSS, NOW + maxFL(DST) - OW,
                         NOW + (if AS == nilFloatList then maxFL(DST) + OW else maxFL(AS) fi),
-                        getQuickacksLeft(attrs)))) .
+                        getQuickacksLeft(attrs), getReceivedSegments(attrs)))) .
 
   --- Five forward and four reverse TCP/TLS handshake packets for new flows.
   op hsTimes : Float Float Float Bool -> FloatList .
@@ -545,12 +556,13 @@ mod TCP-ANALYTICAL-MODEL is
          makeTcpState(CW, WM, TS, INSS,
                       NOW + maxFL(DST) - (OWD1 + OWD2),
                       NOW + (if AS == nilFloatList then maxFL(DST) + OWD1 + OWD2 else maxFL(AS) fi),
-                      float(Q)))
+                      float(Q), COUNT))
     if CC_PATH := composeChannels(CC1, CC2)
     /\ P := if isNoneProfile(CC_PATH) then 0.0 else chLossP(CC_PATH) fi
     /\ PD := if isNoneProfile(CC_PATH) then 0.0 else chLossP(CC2) fi
     /\ HP := (not ISNEW and getLastSend(ST) >= 0.0 and getLastAck(ST) >= 0.0 and NOW >= getLastAck(ST))
-    /\ ackR(AE, Q) := ackLoop(DST, FS, 1,
+    /\ ackR(AE, Q, COUNT) := ackLoop(DST, FS,
+                             if ISNEW then 1 else s(getReceivedSegments(ST)) fi,
                              if ISNEW then 16 else f2n(floor(max(0.0, getQuickacksLeft(ST)))) fi,
                              HP, getLastSend(ST) + (OWD1 + OWD2) - NOW,
                              0.0, false, 0.0, 0, receiverGrowEnd(chLossP(CC_PATH)))

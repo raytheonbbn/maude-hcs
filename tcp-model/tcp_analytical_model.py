@@ -249,9 +249,12 @@ def _cubic_w(t, w_max):
     return max(1.0, CUBIC_C * (t - K) ** 3 + w_max)
 
 class TcpState:
-    """Encapsulates TCP congestion and receiver quickack state across connection transfers."""
+    """Retains TCP congestion, QuickACK credits, and received data-segment count."""
     def __init__(self, cwnd=10.0, w_max=None, t_since=0.0, in_slow_start=True,
-                 last_send_time=None, last_ack_time=None, quickacks_left=None):
+                 last_send_time=None, last_ack_time=None, quickacks_left=None,
+                 received_segments=0):
+        if type(received_segments) is not int or received_segments < 0:
+            raise ValueError('received_segments must be a nonnegative integer')
         self.cwnd = float(cwnd)
         self.w_max = float(w_max if w_max is not None else (self.cwnd / CUBIC_B))
         self.t_since = float(t_since)
@@ -259,11 +262,13 @@ class TcpState:
         self.last_send_time = last_send_time
         self.last_ack_time = last_ack_time
         self.quickacks_left = quickacks_left
+        self.received_segments = received_segments
 
     def __repr__(self):
         return (f"TcpState(cwnd={self.cwnd:.6f}, w_max={self.w_max:.6f}, "
                 f"t_since={self.t_since:.6f}, in_slow_start={self.in_slow_start}, "
-                f"last_send_time={self.last_send_time}, last_ack_time={self.last_ack_time})")
+                f"last_send_time={self.last_send_time}, last_ack_time={self.last_ack_time}, "
+                f"received_segments={self.received_segments})")
 
 def init_tcp_state():
     return TcpState(10.0, 10.0 / CUBIC_B, 0.0, in_slow_start=True)
@@ -291,6 +296,8 @@ def _compute_delayed_ack_times(times_dest, max_k, *, is_new=True, state=None, st
         RCV_GROW_END_SEG) and a loss-survival discount to estimate the growth
         interval. The discount remains a heuristic, not a Linux first-loss rule.
         During that interval, `icsk_ack.quick |= 1` forces immediate QuickACKs.
+        Segment positions continue across transfers using the receiver's saved
+        `received_segments` count; only a new connection restarts the interval.
         ss_max_k is retained for caller compatibility but does not gate growth.
       - In __tcp_ack_snd_check, each arriving segment triggers an immediate cumulative
         ACK if either:
@@ -313,6 +320,8 @@ def _compute_delayed_ack_times(times_dest, max_k, *, is_new=True, state=None, st
     ack_depart       = np.full(max_k + 1, np.nan)
     ack_times_ixp[0]    = 0.0
     ack_times_sender[0] = 0.0
+    received_before = (0 if is_new or state is None
+                       else getattr(state, 'received_segments', 0))
 
     if is_new:
         quick = TCP_MAX_QUICKACKS
@@ -368,7 +377,7 @@ def _compute_delayed_ack_times(times_dest, max_k, *, is_new=True, state=None, st
 
         # Approximate tcp_grow_window's QuickACK request while receiver window
         # space grows; this does not depend on the sender's slow-start state.
-        if RCV_GROW_START_SEG < k <= rcv_grow_end:
+        if RCV_GROW_START_SEG < received_before + k <= rcv_grow_end:
             quick = max(quick, 1)
 
         if pending == 0:
@@ -676,7 +685,9 @@ def _build_timeline(max_k=2000, is_new=True, state=None, start_time=None):
     final_state = TcpState(cwnd=cwnd, w_max=w_max, t_since=t_since,
                            in_slow_start=in_slow_start,
                            last_send_time=last_send_time, last_ack_time=last_ack_time,
-                           quickacks_left=quickacks_left)
+                           quickacks_left=quickacks_left,
+                           received_segments=(0 if is_new or state is None else
+                               getattr(state, 'received_segments', 0)) + len(valid_dest) - 1)
     return times_ixp, times_dest, ack_times_ixp, ack_times_sender, flts, total_el, final_state
 
 # ─────────────────────── Public API ───────────────────────
