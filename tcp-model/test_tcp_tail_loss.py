@@ -100,6 +100,74 @@ class TailLossModelTests(unittest.TestCase):
         self.assertFalse(state.in_slow_start)
 
 
+class ReceiverGrowthModelTests(unittest.TestCase):
+    assertTimes = TailLossModelTests.assertTimes
+
+    def setUp(self):
+        model.set_active_profile('none')
+        self.addCleanup(model.set_active_profile, 'fair')
+
+    def first_transfer(self, count):
+        return model.simulate_transfer(count, is_new=True, start_time=0.0)[-1]
+
+    def continue_transfer(self, count, state, *, idle=0.0):
+        return model.simulate_transfer(count, is_new=False, state=state,
+            start_time=state.last_ack_time + idle)
+
+    def test_next_message_inside_growth_gets_an_immediate_ack(self):
+        before = self.first_transfer(100)
+        original = vars(before).copy()
+        _, destination, _, ack_sender, after = self.continue_transfer(1, before)
+        self.assertEqual(before.received_segments, 100)
+        self.assertEqual(before.quickacks_left, 0)
+        self.assertTimes(ack_sender, [destination[0] + model.OWD])
+        self.assertEqual(after.received_segments, 101)
+        self.assertEqual(vars(before), original)
+
+    def test_growth_starts_when_split_messages_cross_segment_72(self):
+        before = self.first_transfer(70)
+        _, destination, _, ack_sender, after = self.continue_transfer(10, before)
+        # Segments 71/72 share a delayed ACK; 73..80 each request an ACK.
+        self.assertTimes(ack_sender, destination[1:] + model.OWD)
+        self.assertEqual(after.received_segments, 80)
+
+    def test_growth_stops_after_segment_264_across_messages(self):
+        before = self.first_transfer(264)
+        _, destination, _, ack_sender, after = self.continue_transfer(1, before)
+        self.assertTimes(ack_sender,
+            [destination[0] + model.DELACK_MIN + model.OWD])
+        self.assertEqual(after.received_segments, 265)
+
+    def test_later_message_does_not_repeat_finished_growth_interval(self):
+        before = self.first_transfer(300)
+        _, destination, _, ack_sender, after = self.continue_transfer(80, before)
+        self.assertTimes(ack_sender, destination[1::2] + model.OWD)
+        self.assertEqual(after.received_segments, 380)
+
+    def test_idle_restart_preserves_received_count(self):
+        before = self.first_transfer(100)
+        _, _, _, _, after = self.continue_transfer(1, before,
+            idle=2.0 * model.RTO_MIN)
+        self.assertEqual(after.received_segments, 101)
+
+    def test_new_connection_restarts_count_and_excludes_handshakes(self):
+        before = self.first_transfer(300)
+        original = vars(before).copy()
+        _, destination, _, _, after = model.simulate_transfer(1, is_new=True,
+            state=before, start_time=before.last_ack_time)
+        self.assertEqual(len(destination), 6)  # Five handshake packets, one data packet.
+        self.assertEqual(after.received_segments, 1)
+        self.assertEqual(vars(before), original)
+
+    def test_legacy_state_without_counter_starts_at_zero(self):
+        before = model.TcpState(quickacks_left=0)
+        self.assertEqual(before.received_segments, 0)
+        del before.received_segments
+        _, _, _, _, after = model.simulate_transfer(1, is_new=False,
+            state=before, start_time=0.0)
+        self.assertEqual(after.received_segments, 1)
+
+
 @unittest.skipUnless(importlib.util.find_spec('maude') is not None,
                      'Maude Python binding is unavailable')
 class TailLossMaudeTests(unittest.TestCase):

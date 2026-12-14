@@ -91,7 +91,7 @@ class ComparisonChecks(unittest.TestCase):
     def test_every_state_field_is_compared(self):
         for field, value in dict(cwnd=21.0, w_max=31.0, t_since=0.2,
                                  in_slow_start=False, last_send_time=1.1, last_ack_time=1.14,
-                                 quickacks_left=1).items():
+                                 quickacks_left=1, received_segments=1).items():
             with self.subTest(field=field):
                 with self.assertRaisesRegex(ValueError, field):
                     self.compare(md_state=self.state(**{field: value}))
@@ -158,6 +158,19 @@ class ComparisonChecks(unittest.TestCase):
                 self.compare(py_state=self.state(quickacks_left=invalid),
                              md_state=self.state(quickacks_left=invalid))
 
+    def test_received_segment_counts_are_compared_exactly(self):
+        count = 2 ** 53 + 1
+        self.compare(py_state=self.state(received_segments=count),
+                     md_state=self.state(received_segments=count))
+        with self.assertRaisesRegex(ValueError, 'received_segments'):
+            self.compare(py_state=self.state(received_segments=count),
+                         md_state=self.state(received_segments=count + 1))
+        for invalid in (-1, 1.5, math.nan, True, None):
+            state = self.state()
+            state.received_segments = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'received_segments'):
+                self.compare(py_state=state, md_state=copy.deepcopy(state))
+
 
 class AdapterChecks(unittest.TestCase):
     def test_handshake_entries_are_removed_only_for_new_connections(self):
@@ -196,7 +209,8 @@ class AdapterChecks(unittest.TestCase):
         self.assertEqual(len(py[2]), 3)
 
     def test_retained_quickack_budget_and_asymmetric_profile_reach_worker(self):
-        state = comparison.tcp_analytical_model.TcpState(quickacks_left=7)
+        state = comparison.tcp_analytical_model.TcpState(quickacks_left=7,
+                                                       received_segments=100)
         full = comparison.get_python_timeline('excellent', 1448, is_new=False,
                                                state=state, start_time=0.0, profile_l2='good')
         raw = dict(full, state=vars(full['state']).copy())
@@ -206,6 +220,7 @@ class AdapterChecks(unittest.TestCase):
                                           start_time=0.0, profile_l2='good')
         request = worker.call_args.args[0]
         self.assertEqual(request['state']['quickacks_left'], 7)
+        self.assertEqual(request['state']['received_segments'], 100)
         self.assertEqual(request['drop_p'], 0.001)
         self.assertEqual(request['drop_p_l2'], 0.005)
 
@@ -310,14 +325,63 @@ class RealTransferChecks(unittest.TestCase):
     def test_idle_restart_and_asymmetric_paths(self):
         comparison.check_edge_cases(backend='binding')
 
+    def test_receiver_growth_progress_survives_transfer_boundaries(self):
+        for backend in ('binding', 'subprocess'):
+            for profile in ('none', 'good'):
+                for first_count, second_count in ((70, 10), (100, 1), (264, 1), (300, 80)):
+                    with self.subTest(backend=backend, profile=profile,
+                                      counts=(first_count, second_count)):
+                        python, maude = self.assert_pair(profile, first_count * 1448,
+                            is_new=True, start_time=0.0, backend=backend)
+                        self.assertEqual(python['state'].received_segments, first_count)
+                        before = vars(python['state']).copy()
+                        start = python['state'].last_ack_time
+                        updated_py, updated_md = self.assert_pair(profile, second_count * 1448,
+                            is_new=False, py_state=python['state'], md_state=maude['state'],
+                            start_time=start, backend=backend)
+                        self.assertEqual(vars(python['state']), before)
+                        self.assertEqual(updated_py['state'].received_segments,
+                                         first_count + second_count)
+                        self.assertEqual(updated_md['state'].received_segments,
+                                         first_count + second_count)
+                        if profile == 'none' and second_count == 1:
+                            delay = 0.0 if first_count == 100 else 0.04
+                            for result in (updated_py, updated_md):
+                                self.assertAlmostEqual(result['ack_sender_times'][0],
+                                    result['destination_times'][0] + 0.02 + delay, places=12)
+                        if profile == 'none' and first_count == 300:
+                            self.assertEqual(len(updated_py['ack_sender_times']), 40)
+
+    def test_received_count_survives_idle_and_resets_for_new_connections(self):
+        for backend in ('binding', 'subprocess'):
+            python, maude = self.assert_pair('none', 100 * 1448, is_new=True,
+                                           start_time=0.0, backend=backend)
+            start = python['state'].last_ack_time + 1.0
+            for is_new, expected in ((False, 101), (True, 1)):
+                with self.subTest(backend=backend, is_new=is_new):
+                    updated_py, updated_md = self.assert_pair('none', 1448,
+                        is_new=is_new, py_state=python['state'], md_state=maude['state'],
+                        start_time=start, backend=backend)
+                    self.assertEqual(updated_py['state'].received_segments, expected)
+                    self.assertEqual(updated_md['state'].received_segments, expected)
+
+    def test_large_received_count_round_trips_without_float_conversion(self):
+        for backend in ('binding', 'subprocess'):
+            state = comparison.tcp_analytical_model.TcpState(
+                quickacks_left=0, received_segments=2 ** 53 + 1)
+            python, maude = self.assert_pair('none', 1448, is_new=False,
+                py_state=state, md_state=copy.deepcopy(state), start_time=0.0, backend=backend)
+            self.assertEqual(python['state'].received_segments, 2 ** 53 + 2)
+            self.assertEqual(maude['state'].received_segments, 2 ** 53 + 2)
+
     def test_state_update_replaces_quickack_budget_and_preserves_other_attributes(self):
         # Ensure the source is loaded even when this test runs on its own.
         self.assert_pair('none', 1448, is_new=True)
         import maude
         module = maude.getModule('TCP-ANALYTICAL-MODEL')
         term = module.parseTerm('updateTcpState((newCnx: false, '
-            'makeTcpState(20.0, 30.0, 0.0, true, 0.0, 0.04, 7.0)), '
-            'makeTcpState(30.0, 40.0, 0.1, false, 0.04, 0.08, 2.0))')
+            'makeTcpState(20.0, 30.0, 0.0, true, 0.0, 0.04, 7.0, 100)), '
+            'makeTcpState(30.0, 40.0, 0.1, false, 0.04, 0.08, 2.0, 101))')
         self.assertIsNotNone(term)
         term.reduce()
         attributes = []
@@ -332,6 +396,10 @@ class RealTransferChecks(unittest.TestCase):
                  if str(attribute.symbol()).replace('`', '') == 'quickacksLeft:_']
         self.assertEqual(len(quick), 1, str(term))
         self.assertEqual(float(str(list(quick[0].arguments())[0])), 2.0)
+        received = [attribute for attribute in attributes
+                    if str(attribute.symbol()).replace('`', '') == 'receivedSegments:_']
+        self.assertEqual(len(received), 1, str(term))
+        self.assertEqual(int(str(list(received[0].arguments())[0])), 101)
         self.assertIn('newCnx: false', str(term))
         for expression in (
             'hasTcpState((cwnd: 20.0, wMax: 30.0, tSince: 0.0, inSS: true, '
