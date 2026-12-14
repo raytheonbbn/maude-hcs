@@ -35,7 +35,21 @@ vars  tpl tpl0 tpl1 : TPktList .
 
 vars cAddr sAddr : Address .
 vars str : String .
-vars flowId : FlowId .
+vars flowId flid flidr  : FlowId .
+vars fmap fmap0 fmap1 : FlowMap .
+
+
+vars clAddr srvAddr : Address .
+vars  ctr : Nat .
+vars tx mtx T endT dur timeF timeB : Float .
+*** vars tpkt : TPkt .
+vars tpktl : TPktList .
+vars tpktlFwd tpktlBwd
+     tpktlFwdRec tpktlFwdRst
+     tpktlBwdRec tpktlBwdRst 
+     tpktlRec tpktlRes
+     : TPktList .
+
 
 sort FloatInf .
 subsort Float < FloatInf .
@@ -152,7 +166,117 @@ eq mergeTPktListX(tpl0 :; tp0,
 
 op tcp:_ : FlowMap -> Attribute [ctor frozen(1)] .
 
+*** put in flowmap.maude
+op addRecId2FlId : FlowId Nat -> FlowId .
+eq  addRecId2FlId(fid(clAddr,srvAddr,cnxId),ctr) 
+    = fid(clAddr,srvAddr,cnxId,ctr) .
+    
+op minIXPTime : TPktList -> Float .
+op minIXPTimeX : TPktList  Float -> Float .
+
+eq minIXPTime(nilTPkt) = -1.0 .
+eq minIXPTime(tpkt :; tpktl) = 
+     minIXPTimeX(tpktl,getIXPTime(tpkt)) .
+eq minIXPTimeX(tpkt :; tpktl,mtx) =
+    minIXPTimeX(tpktl,min(getIXPTime(tpkt),mtx))
+    .
+eq minIXPTimeX(nilTPkt,mtx) = mtx .
+
+
+op firstIXPTimeFwdBwd : TPktList TPktList -> Float .
+ceq firstIXPTimeFwdBwd(tpktlFwd,tpktlBwd) =
+   (if timeF == 0.0 
+   then timeB
+   else (if timeB == 0.0
+        then timeF
+        else min(timeB,timeF)
+        fi)
+    fi)
+if timeF := minIXPTime(tpktlFwd) 
+/\ timeB := minIXPTime(tpktlBwd) 
+.
+    
+sort FlowMapNat .
+op `{_`,_`} : FlowMap Nat -> FlowMapNat [ctor] .
+
+
+    
+**** break flow entry into records of duration Nat
+**** using tx
+op splitFlowEntryIxp : FlowId TPLPair Float Nat
+                       FlowMap -> FlowMapNat .
+eq splitFlowEntryIxp(flid, [nilTPkt,nilTPkt], 
+                      dur,ctr,fmap)
+    = {fmap,ctr} .
+    
+ceq splitFlowEntryIxp(flid, [tpktlFwd,tpktlBwd], 
+                      dur,ctr,fmap)
+  =
+ splitFlowEntryIxp(flid,[tpktlFwdRst,tpktlBwdRst],
+         dur,s ctr,
+         fmap (flidr ~> [tpktlFwdRec,tpktlBwdRec]) )
+if flidr := addRecId2FlId(flid,ctr)
+/\ T := firstIXPTimeFwdBwd(tpktlFwd,tpktlBwd)
+/\ [tpktlFwdRec, tpktlFwdRst] := 
+           splitTPktlIxp(tpktlFwd,T + dur)
+/\ [tpktlBwdRec, tpktlBwdRst] := 
+           splitTPktlIxp(tpktlBwd,T + dur)
+[owise] .
+
+
+op splitTPktlIxp : TPktList Float -> TPLPair .
+op splitTPktlIxpX : TPktList Float TPktList TPktList 
+                  -> TPLPair .
+eq splitTPktlIxp(tpktl,endT)
+     = splitTPktlIxpX(tpktl,endT,nilTPkt,nilTPkt) .
+
+eq splitTPktlIxpX(nilTPkt,endT,tpktlRec,tpktlRes)
+    = [tpktlRec,tpktlRes] .  
+
+eq splitTPktlIxpX(tpkt :; tpktl, endT, 
+                  tpktlRec,tpktlRes)
+  = (if getIXPTime(tpkt) < endT 
+    then splitTPktlIxpX(tpktl, endT, 
+                  tpktlRec :; tpkt,tpktlRes)
+    else splitTPktlIxpX(tpktl, endT, 
+                 tpktlRec,tpktlRes :; tpkt)
+    fi)       
+.            
 
 
 endfm
 
+
+fmod TEST-FLOW-MAP is
+  inc FLOW-MAP .
+
+ops mcAd msAd : -> Address .
+op testFID : -> FlowId .
+eq testFID =  fid(mcAd, msAd, 1) .
+
+ops ttpktsFwd ttpktsBwd  : -> TPktList .
+
+eq ttpktsFwd =
+tp( 5.0999999999999996, 5.1099999999999994, 5.1099999999999994, true, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 1500) :; tp( 5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 52) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp( 5.1400242239999985, 5.150024224, 5.150024224, false, 1500) :; tp( 5.1400484479999982, 5.1500484479999997, 5.1500484479999997, false, 1500) :; tp(5.1400726719999978, 5.1500726719999994, 5.1500726719999994, false, 1500) :; tp(5.1400968959999975, 5.150096896, 5.150096896, false, 1494) :; tp(5.2100242240000005, 5.2300484480000007, 5.2300484480000007, false, 52) :; tp( 5.2100726720000008, 5.2300968960000009, 5.2300968960000009, false, 52) :; tp(5.210121120000001, 5.2301453440000003, 5.2301453440000003, false, 52) :; tp(5.2501453440000008, 5.2701695680000009, 5.2701695680000009, false, 52)
+.
+
+eq ttpktsBwd =
+ tp(5.1299999999999999, 5.1900242240000001, 5.1900242240000001, true, 52) :; tp( 5.1300484480000001, 5.1900726720000003, 5.1900726720000003, false, 52) :; tp(5.1700726719999999, 5.2300968960000001, 5.2300968960000001, false, 52) :; tp(5.2000000000000002, 5.21, 5.21, false, 1500) :; tp(5.2000242239999999, 5.2100242240000005, 5.2100242240000005, false, 1500) :; tp(5.2000484479999995, 5.2100484480000002, 5.2100484480000002, false, 1500) :; tp( 5.2000726719999992, 5.2100726719999999, 5.2100726719999999, false, 1500) :; tp(5.2000968959999989, 5.2100968960000005, 5.2100968960000005, false, 1500) :; tp(5.2001211199999986, 5.2101211200000002, 5.2101211200000002, false, 1500) :; tp( 5.2001453439999983, 5.2101453439999998, 5.2101453439999998, false, 1129)
+ .
+ 
+
+endfm  
+
+eof
+
+T+dur = 5.1099999999999994 + 0.1
+
+red splitTPktlIxp(ttpktsFwd,5.1099999999999994 + 0.1) .
+red splitTPktlIxp(ttpktsBwd,5.1099999999999994 + 0.1) .
+
+red splitFlowEntryIxp(testFID, [ttpktsFwd,ttpktsBwd], 0.1,0,mtFlowMap) .
+
+result FlowMapNat: {
+(fid(mcAd, msAd, 1, 0) ~> [tp( 5.0999999999999996, 5.1099999999999994, 5.1099999999999994, true, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 52) :; tp(5.1199999999999992, 5.1299999999999999, 5.1299999999999999, false, 1500) :; tp( 5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 52) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp(5.1399999999999988, 5.1499999999999995, 5.1499999999999995, false, 1500) :; tp( 5.1400242239999985, 5.150024224, 5.150024224, false, 1500) :; tp(5.1400484479999982, 5.1500484479999997, 5.1500484479999997, false, 1500) :; tp(5.1400726719999978, 5.1500726719999994, 5.1500726719999994, false, 1500) :; tp(5.1400968959999975, 5.150096896, 5.150096896, false, 1494), tp(5.1299999999999999, 5.1900242240000001, 5.1900242240000001, true, 52) :; tp( 5.1300484480000001, 5.1900726720000003, 5.1900726720000003, false, 52)]) 
+
+fid(mcAd, msAd, 1, 1) ~> [tp(5.2100242240000005, 5.2300484480000007, 5.2300484480000007, false, 52) :; tp( 5.2100726720000008, 5.2300968960000009, 5.2300968960000009, false, 52) :; tp(5.210121120000001, 5.2301453440000003, 5.2301453440000003, false, 52) :; tp(5.2501453440000008, 5.2701695680000009, 5.2701695680000009, false, 52), tp( 5.1700726719999999, 5.2300968960000001, 5.2300968960000001, false, 52) :; tp(5.2000000000000002, 5.21, 5.21, false, 1500) :; tp(5.2000242239999999, 5.2100242240000005, 5.2100242240000005, false, 1500) :; tp(5.2000484479999995, 5.2100484480000002, 5.2100484480000002, false, 1500) :; tp( 5.2000726719999992, 5.2100726719999999, 5.2100726719999999, false, 1500) :; tp(5.2000968959999989, 5.2100968960000005, 5.2100968960000005, false, 1500) :; tp(5.2001211199999986, 5.2101211200000002, 5.2101211200000002, false, 1500) :; tp( 5.2001453439999983, 5.2101453439999998, 5.2101453439999998, false, 1129)], 2}
