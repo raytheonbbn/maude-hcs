@@ -242,6 +242,8 @@ def emit_channel(
                       f"{_positive_int(cfg.get('open_objects', 100), 'open_objects')})")
         out.add_actor("ClientSdk", f"makeS3Client({client_sdk}, {s3_service})")
         out.add_actor("ServerSdk", f"makeS3Client({server_sdk}, {s3_service})")
+        out.equations.append(f"eq s3Transport({s3_service}, {server_sdk}, RID:Nat) "
+                             f"= tcppersist({s3_service}, 0) .")
         client_um_actor = out.add_actor("ClientUm", f"mkUMactor({client_um}, {client_model}, {left})")
         server_um_actor = out.add_actor("ServerUm", f"mkUMactor({server_um}, {server_model}, {right})")
         out.user_model_bindings.update(
