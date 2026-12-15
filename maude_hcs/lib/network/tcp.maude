@@ -735,20 +735,35 @@ mod TCP-ANALYTICAL-MODEL is
   --- Main segment-level entry point for computing a transfer's forward and reverse
   --- packet arrival timelines (relative to NOW) and updated TCP connection state,
   --- handling both new connections and reused persistent flows.
-  op buildTimelineAt : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet Float -> TimelineResult [memo] .
-  eq buildTimelineAt(N, OWD1, OWD2, CC1, CC2, true, ST, NOW) =
+  op buildTimelineAt : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet Float
+                         -> TimelineResult
+  .
+  eq buildTimelineAt(N, OWD1, OWD2, CC1, CC2, true, ST, NOW)
+    = buildPreparedTimelineAt(N, OWD1, OWD2, CC1, CC2, true, ST, NOW)
+  .
+  eq buildTimelineAt(N, OWD1, OWD2, CC1, CC2, false, ST, NOW)
+    = buildPreparedTimelineAt(N, OWD1, OWD2, CC1, CC2, false,
+                              prepareTcpStateForSend(ST, NOW), NOW)
+  .
+
+  --- A sender that has reserved flight slots already prepared its TCP state.
+  op buildPreparedTimelineAt : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet Float
+                                 -> TimelineResult [memo]
+  .
+  eq buildPreparedTimelineAt(N, OWD1, OWD2, CC1, CC2, true, ST, NOW) =
      finishTimeline(forwardLoop(100000, N, 0, 4.0 * (OWD1 + OWD2), true,
                                 10.0, 10.0 / cubicB, 0.0, OWD1, OWD2,
                                 composeChannels(CC1, CC2), nilFloatList, nilFloatList, nilNatList),
-                    true, ST, NOW, OWD1, OWD2, CC1, CC2) .
-  ceq buildTimelineAt(N, OWD1, OWD2, CC1, CC2, false, ST, NOW) =
+                    true, ST, NOW, OWD1, OWD2, CC1, CC2)
+  .
+  ceq buildPreparedTimelineAt(N, OWD1, OWD2, CC1, CC2, false, ST, NOW) =
      finishTimeline(forwardLoop(100000, N, 0, 0.0, INSS, CW, WM, TS,
                                 OWD1, OWD2, composeChannels(CC1, CC2),
                                 nilFloatList, nilFloatList, nilNatList),
-                    false, ST1, NOW, OWD1, OWD2, CC1, CC2)
-    if ST1 := prepareTcpStateForSend(ST, NOW)
-    /\ (attrs, cwnd: CW, wMax: WM, tSince: TS, inSS: INSS,
-         lastSend: LS, lastAck: LA) := ST1 .
+                    false, ST, NOW, OWD1, OWD2, CC1, CC2)
+    if (attrs, cwnd: CW, wMax: WM, tSince: TS, inSS: INSS,
+        lastSend: LS, lastAck: LA) := ST
+  .
 
   op buildTimelineResult : Nat Float Float ChannelCfg ChannelCfg Bool AttributeSet -> TimelineResult [memo] .
   eq buildTimelineResult(N, OWD1, OWD2, CC1, CC2, ISNEW, ST) =
@@ -772,17 +787,40 @@ mod TCP-ANALYTICAL-MODEL is
   eq IP-HEADER-BYTES = 20 [owise] .
   eq MTU-SIZE-BYTES = 1500 [owise] .
   eq MSS-SIZE-BYTES = MTU-SIZE-BYTES - IP-HEADER-BYTES - TCP-HEADER-BYTES .
+  op tcpSegmentCount : Nat -> Nat .
+  eq tcpSegmentCount(N) = ceilDiv(N, MSS-SIZE-BYTES) .
+
   op newCnx:_ : Bool -> Attribute [ctor] .
   op getNewCnx : AttributeSet -> Bool .
   eq getNewCnx((attrs, newCnx: B)) = B .
   eq getNewCnx(attrs) = true [owise] .
   --- Byte-level entry point for NetActor: converts a payload size and per-hop link
   --- attributes into segment/channel parameters and computes the transfer timeline.
-  op tcpTimelineResult : Nat AttributeSet AttributeSet Bool AttributeSet Float -> TimelineResult .
-  eq tcpTimelineResult(N, linkAttrs1, linkAttrs2, B, ST, NOW) =
-     buildTimelineAt(ceilDiv(N, MSS-SIZE-BYTES),
-                     getOneWayDelay(linkAttrs1), getOneWayDelay(linkAttrs2),
-                     makeChannel(linkAttrs1), makeChannel(linkAttrs2), B, ST, NOW) .
+  vars ixpToReceiverAttrs senderToIxpAttrs : AttributeSet .
+  op tcpTimelineResult : Nat AttributeSet AttributeSet Bool AttributeSet Float
+                           -> TimelineResult
+  .
+  eq tcpTimelineResult(N, senderToIxpAttrs, ixpToReceiverAttrs, B, ST, NOW)
+    = buildTimelineAt(tcpSegmentCount(N),
+                      getOneWayDelay(senderToIxpAttrs),
+                      getOneWayDelay(ixpToReceiverAttrs),
+                      makeChannel(senderToIxpAttrs),
+                      makeChannel(ixpToReceiverAttrs),
+                      B, ST, NOW)
+  .
+
+  op preparedTcpTimeline : Nat AttributeSet AttributeSet Bool AttributeSet Float
+                             -> TimelineResult
+  .
+  eq preparedTcpTimeline(N, senderToIxpAttrs, ixpToReceiverAttrs, B, ST, NOW)
+    = buildPreparedTimelineAt(N,
+                              getOneWayDelay(senderToIxpAttrs),
+                              getOneWayDelay(ixpToReceiverAttrs),
+                              makeChannel(senderToIxpAttrs),
+                              makeChannel(ixpToReceiverAttrs),
+                              B, ST, NOW)
+  .
+
   op tcpFinalDestTimes : Nat AttributeSet AttributeSet Bool AttributeSet Float -> FloatList .
   eq tcpFinalDestTimes(N, linkAttrs1, linkAttrs2, B, ST, NOW) =
      tlDstTimes(tcpTimelineResult(N, linkAttrs1, linkAttrs2, B, ST, NOW)) .
@@ -807,10 +845,10 @@ mod TCP-ANALYTICAL-MODEL is
   eq hsAckSizes(false) = nilNatList .
   op tcpDeliverySizes : Nat FloatList Bool -> NatList .
   eq tcpDeliverySizes(N, DST, B) =
-     hsSizes(B) :: $makeDeliverySizes(sd(ceilDiv(N, MSS-SIZE-BYTES), 1), MTU-SIZE-BYTES, nilNatList)
-     :: (sd(N, sd(ceilDiv(N, MSS-SIZE-BYTES), 1) * MSS-SIZE-BYTES) + IP-HEADER-BYTES + TCP-HEADER-BYTES) .
+     hsSizes(B) :: $makeDeliverySizes(sd(tcpSegmentCount(N), 1), MTU-SIZE-BYTES, nilNatList)
+     :: (sd(N, sd(tcpSegmentCount(N), 1) * MSS-SIZE-BYTES) + IP-HEADER-BYTES + TCP-HEADER-BYTES) .
   op tcpDeliverySizes : Nat FloatList -> NatList .
-  eq tcpDeliverySizes(N, DST) = tcpDeliverySizes(N, DST, lenFL(DST) > ceilDiv(N, MSS-SIZE-BYTES)) .
+  eq tcpDeliverySizes(N, DST) = tcpDeliverySizes(N, DST, lenFL(DST) > tcpSegmentCount(N)) .
   sort PacketSizes .
   op packetSizes : NatList NatList -> PacketSizes [ctor] .
   op tcpDeliverySizes : Nat FloatList FloatList -> PacketSizes .
@@ -818,7 +856,7 @@ mod TCP-ANALYTICAL-MODEL is
   op nonnegativeDifference : Nat Nat -> Nat .
   eq nonnegativeDifference(N, K) = if N >= K then sd(N, K) else 0 fi .
   eq tcpDeliverySizes(N, DST, AL) =
-     tcpDeliverySizes(N, DST, AL, lenFL(DST) > ceilDiv(N, MSS-SIZE-BYTES)) .
+     tcpDeliverySizes(N, DST, AL, lenFL(DST) > tcpSegmentCount(N)) .
   eq tcpDeliverySizes(N, DST, AL, B) =
      packetSizes(tcpDeliverySizes(N, DST, B),
        hsAckSizes(B) :: $makeDeliverySizes(nonnegativeDifference(lenFL(AL), if B then 4 else 0 fi),
@@ -829,15 +867,18 @@ endm
 mod TCP_NODE is
   pr CP2_SORTS .
   pr ACTOR-MODEL .
+  pr CONNXN .
   pr IRC-BYTESEQ-INTERFACE .
   pr TCP-ANALYTICAL-MODEL .
 
-  vars content : Content .
-  vars NOW : Float .
+  vars attrs flightAttrs ixpToReceiverAttrs preparedAttrs projectedAttrs
+       senderToIxpAttrs state : AttributeSet .
+  vars busy inFlight inSlowStart : Bool .
+  vars congestionWindow lastSendAt pendingAckAt sinceCongestion
+       windowMax NOW : Float .
+  vars ackTimesAtIxp ackTimesAtSender timesAtDst timesAtIxp : FloatList .
   vars msg : Msg .
-  vars j msgSize  : Nat .
-  vars b : Bool .
-  vars attrs1 attrs2 : AttributeSet .
+  vars capacity j msgSize remainingSlots segments slots : Nat .
 
   op timePacketListAtDst:_ : FloatList     -> Attribute [ctor frozen(1)] .
   op timePacketListAtIxp:_ : FloatList     -> Attribute [ctor frozen(1)] .
@@ -847,40 +888,140 @@ mod TCP_NODE is
   op nextJ:_               : Nat           -> Attribute [ctor] .
 
   --- Current NetActor entry point, called by tcpSend for one queued message.
-  --- attrs1/attrs2 are per-hop LinkData parameters. ST contains the selected
-  --- flow's DNS/busy/TCP fields; tcpSend removes queuedMsgs before this call.
-  --- Returns a calculation result record with timePacketListAtDst,
-  --- timePacketListAtIxp, timeAckListAtIxp, timeAckListAtSender, tcpState, and nextJ.
+  --- LinkData covers both hops. state contains the selected flow's DNS,
+  --- busy, and TCP fields; tcpSend removes queuedMsgs before this call.
+  --- The result contains packet and ACK timelines, tcpState, and nextJ.
   --- Extract tcpState for the computed flow fields; tcpSend restores the queue tail.
   --- Do not store this result wrapper itself as fwdFlow/revFlow.
-  --- updateTcpState preserves the non-TCP fields supplied in ST.
-  --- Segment times are relative to NOW; lastSend/lastAck in tcpState are absolute.
-  ---                                   Seed  Msg Link1Attrs    Link2Attrs    tcpState      now
-  op getSegmentDistribution :  Nat   Msg AttributeSet  AttributeSet  AttributeSet  Float -> AttributeSet .
-  ceq getSegmentDistribution(j, msg, attrs1, attrs2, ST:AttributeSet, NOW)
-    = (timePacketListAtDst: timesAtDst:FloatList,
-       timePacketListAtIxp: timesAtIxp:FloatList,
-       timeAckListAtIxp: ackTimesAtIxp:FloatList,
-       timeAckListAtSender: ackTimesAtSender:FloatList,
-       tcpState: updateTcpState(ST:AttributeSet, ST_OUT:AttributeSet),
+  --- updateTcpState preserves non-TCP fields from the input.
+  --- Segment times are relative to NOW; the TCP state's clocks are absolute.
+  op getSegmentDistribution : Nat Msg AttributeSet AttributeSet AttributeSet Float
+                                -> AttributeSet
+  .
+  ceq getSegmentDistribution(j, msg, senderToIxpAttrs, ixpToReceiverAttrs,
+                             state, NOW)
+    = (timePacketListAtDst: timesAtDst,
+       timePacketListAtIxp: timesAtIxp,
+       timeAckListAtIxp: ackTimesAtIxp,
+       timeAckListAtSender: ackTimesAtSender,
+       tcpState: tcpStateAfterSend(preparedAttrs, projectedAttrs),
        nextJ: j)
-    if content := getContent(msg)
-      /\ attrs1 =/= noneAS 
-      /\ attrs2 =/= noneAS 
-      /\ msgSize := getSize(content)
-      /\ b := not hasTcpState(ST:AttributeSet)
-      /\ tlR(timesAtDst:FloatList,
-             timesAtIxp:FloatList,
-             ackTimesAtIxp:FloatList,
-             ackTimesAtSender:FloatList,
-             ST_OUT:AttributeSet)
-            := tcpTimelineResult(msgSize,
-                                 attrs1,
-                                 attrs2,
-                                 b,
-                                 ST:AttributeSet,
+    if senderToIxpAttrs =/= noneAS
+      /\ ixpToReceiverAttrs =/= noneAS
+      /\ msgSize := getSize(getContent(msg))
+      /\ segments := tcpSegmentCount(msg)
+      /\ preparedAttrs := tcpStateForSend(state, segments, NOW)
+      /\ preparedAttrs =/= noneAS
+      /\ tlR(timesAtDst, timesAtIxp, ackTimesAtIxp, ackTimesAtSender, projectedAttrs)
+          := preparedTcpTimeline(segments,
+                                 senderToIxpAttrs,
+                                 ixpToReceiverAttrs,
+                                 not hasTcpState(state),
+                                 preparedAttrs,
                                  NOW)
-    [ print "Final-destination time dispersion of segments from " msgSize "B message is " timesAtDst:FloatList  "." ]
+    [ print "Final-destination time dispersion of segments from "
+            msgSize "B message is " timesAtDst "." ]
+  .
+
+  --- Spare slots, pre-ACK TCP state, and latest ACK due for the flight.
+  op tcpFlight : Nat AttributeSet Float -> Attribute [ctor] .
+
+  op tcpSegmentCount : Msg -> Nat .
+  eq tcpSegmentCount(msg) = tcpSegmentCount(getSize(getContent(msg))) .
+
+  op getTcpPacketSizes : Msg FloatList FloatList -> PacketSizes .
+  eq getTcpPacketSizes(msg, timesAtDst, ackTimesAtSender)
+    = tcpDeliverySizes(getSize(getContent(msg)), timesAtDst, ackTimesAtSender)
+  .
+
+  op withTcpFlight : AttributeSet -> AttributeSet .
+  eq withTcpFlight(attrs, tcpFlight(slots, flightAttrs, pendingAckAt))
+    = (attrs, tcpFlight(slots, flightAttrs, pendingAckAt))
+  .
+  eq withTcpFlight(attrs)
+    = (attrs, tcpFlight(0, noneAS, getLastAck(attrs))) [owise]
+  .
+
+  --- Compute how many seconds remain before the next TCP send can be tried.
+  op tcpReadyDelay : AttributeSet Float -> Float .
+  eq tcpReadyDelay((attrs, tcpFlight(slots, flightAttrs, pendingAckAt),
+                    lastSend: lastSendAt),
+                   NOW)
+    = max(0.0, lastSendAt + serDly - NOW)
+  .
+  eq tcpReadyDelay(attrs, NOW) = 0.0 [owise] .
+
+  op getTcpCongestionState : AttributeSet -> AttributeSet .
+  eq getTcpCongestionState(attrs, cwnd: congestionWindow, wMax: windowMax,
+                           tSince: sinceCongestion, inSS: inSlowStart)
+    = (cwnd: congestionWindow,
+       wMax: windowMax,
+       tSince: sinceCongestion,
+       inSS: inSlowStart)
+  .
+
+  --- Restore the flight's pre-ACK congestion state and keep the latest clocks
+  --- and receiver counters so overlapping sends advance receiver state in order.
+  op reuseTcpCongestionState : AttributeSet AttributeSet -> AttributeSet .
+  eq reuseTcpCongestionState((cwnd: congestionWindow, wMax: windowMax,
+                              tSince: sinceCongestion, inSS: inSlowStart),
+                             state)
+    = updateTcpState(state,
+                     makeTcpState(congestionWindow, windowMax, sinceCongestion,
+                                  inSlowStart, getLastSend(state), getLastAck(state),
+                                  getQuickacksLeft(state), getReceivedSegments(state)))
+  .
+
+  op tcpFlightCapacity : AttributeSet -> Nat .
+  eq tcpFlightCapacity(attrs, cwnd: congestionWindow)
+    = max(1, min(f2n(roundF(congestionWindow)), 1000))
+  .
+
+  --- Only established forward flows have both TCP state and flowBusy.
+  op tcpStateForSend : AttributeSet Nat Float -> AttributeSet .
+  eq tcpStateForSend((attrs, flowBusy: busy), segments, NOW)
+    = (if hasTcpState(attrs)
+        then reserveTcpSlots((attrs, flowBusy: busy), segments, NOW)
+        else prepareTcpStateForSend((attrs, flowBusy: busy), NOW)
+       fi)
+  .
+  eq tcpStateForSend(state, segments, NOW)
+    = prepareTcpStateForSend(state, NOW) [owise]
+  .
+
+  --- Prepare a new flight once. An overlapping write spends only the
+  --- slots saved by the preceding write and reuses its pre-ACK state.
+  op reserveTcpSlots : AttributeSet Nat Float -> AttributeSet .
+  ceq reserveTcpSlots(state, segments, NOW)
+    = (preparedAttrs,
+       tcpFlight(remainingSlots, getTcpCongestionState(preparedAttrs), pendingAckAt))
+    if not isFlowBusy(state)
+      /\ tcpReadyDelay(state, NOW) == 0.0
+      /\ (attrs, tcpFlight(slots, flightAttrs, pendingAckAt)) := withTcpFlight(state)
+      /\ inFlight := NOW < pendingAckAt
+      /\ (not inFlight or (slots > 0 and segments <= slots))
+      /\ preparedAttrs := (if inFlight
+                             then reuseTcpCongestionState(flightAttrs, attrs)
+                             else prepareTcpStateForSend(attrs, NOW)
+                           fi)
+      /\ capacity := (if inFlight then slots else tcpFlightCapacity(preparedAttrs) fi)
+      /\ remainingSlots :=
+          (if segments < capacity then sd(capacity, segments) else 0 fi)
+  .
+  eq reserveTcpSlots(state, segments, NOW) = noneAS [owise] .
+
+  --- Retain the debit and the latest outstanding ACK deadline in the
+  --- flight. The projected lastAck still belongs to this write's timer.
+  op tcpStateAfterSend : AttributeSet AttributeSet -> AttributeSet .
+  eq tcpStateAfterSend((attrs, tcpFlight(slots, flightAttrs, pendingAckAt)),
+                       projectedAttrs)
+    = updateTcpState(attrs,
+                     (projectedAttrs,
+                      tcpFlight(slots, flightAttrs,
+                                max(pendingAckAt, getLastAck(projectedAttrs)))))
+  .
+  eq tcpStateAfterSend(preparedAttrs, projectedAttrs)
+    = updateTcpState(preparedAttrs, projectedAttrs) [owise]
   .
 
   op msgDelay : FloatList -> Float .
