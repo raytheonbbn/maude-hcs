@@ -100,6 +100,16 @@ op nextRoom:_ : String -> Attribute [ctor] .
 op roomMap:_ : Map{Nat,String} -> Attribute [ctor] .
 op isIrc:_ : Bool -> Attribute [ctor] .
 
+--- CP3 builds its IRC inputs before running the network. Only that builder
+--- tags its working copy of the user model. Live actors keep their samplers.
+op ircTimeline : -> Attribute [ctor] .
+op isIrcTimeline : AttributeSet -> Bool .
+eq isIrcTimeline((attrs, ircTimeline)) = true .
+eq isIrcTimeline(attrs) = false [owise] .
+op ircTimelineSampler : -> ParamSampler [ctor] .
+op userSampler : AttributeSet -> ParamSampler .
+eq userSampler(attrs) = if isIrcTimeline(attrs) then ircTimelineSampler else defaultSampler fi .
+
 sort UMV2Timeout .
 subsort UMV2Timeout < Content .
 ops burstDelayTO burstReadyTO actionDelayTO : -> UMV2Timeout .
@@ -125,7 +135,7 @@ if attrs0, newMode: b, curState: mj,
 /\ mstr1 := nextByWt(mstr,getModeMM(mname),j) --- s j
 /\ jo(stateB) := getStateMap(mname)[mstr]
 /\ {"dwell_steps" |-> jv,j1}
-         := realizeParam("dwell_steps",stateB["dwell_steps"],s j)
+         := realizeParam("dwell_steps",stateB["dwell_steps"],s j,userSampler(attrs))
 /\ nd1 := jv2nat(jv) 
 /\ astr1 := getInitialAction(stateB)
 /\ attrs2 := attrs0, nextMode: mstr1, newMode: false,
@@ -170,7 +180,7 @@ ceq [chooseBurstSteps] :
 if attrs0, curState: stateB := attrs
 /\ attrs1, burstSteps: nb := attrs
 /\ {"burst_steps" |-> jv,j1}
-         := realizeParam("burst_steps",stateB["burst_steps"],j)
+         := realizeParam("burst_steps",stateB["burst_steps"],j,userSampler(attrs))
 --- Python uses int(), not rounding, for the sampled burst length.
 /\ nb1 := jv2nat(jv)
 /\ attrs2 := attrs1, burstSteps: nb1         
@@ -212,12 +222,13 @@ eq exeWait(attrs,umAddr,bd,j) =
 ceq exeWait(attrs,umAddr,str,timeout,j) =
     exeWait(attrs,umAddr,bd,timeout,j1)
 if attrs0, curState: stateB := attrs
-/\ { (str |-> jf(bd)), j1} := realizeParam(str,stateB[str],j) .
+/\ { (str |-> jf(bd)), j1} := realizeParam(str,stateB[str],j,userSampler(attrs)) .
 eq[exewait-fails]: exeWait(attrs,umAddr,str,timeout,j) = {attrs,null,j}
    [owise print "exeWait failed to compute wait time"] .
 
 eq exeWait(attrs,umAddr,bd,timeout,j) =
-   (if bd < .000001
+   --- Even a zero-length wait is a step in the CP3 timeline.
+   (if bd < .000001 and not isIrcTimeline(attrs)
     then resumeWaitV2(attrs,umAddr,timeout,0.0,j)
     else {attrs,[bd,(to umAddr from umAddr : timeout),0],j}
     fi) .
@@ -230,7 +241,10 @@ eq resumeWaitV2(attrs,umAddr,actionDelayTO,T,j) = rcvActRv2(attrs,umAddr,T,j) .
 ---------------   
   op isDoneV2 : AttributeSet Float -> Bool .
   eq isDoneV2((attrs, modelSteps: ns, stopTime: Ts),T)
-     = T > Ts or ns <= 1 .
+     = if isIrcTimeline(attrs) then ns == 0 or (Ts > 0.0 and T >= Ts)
+       else T > Ts or ns <= 1 fi .
+  --- A timeline with a timeout alone has no step counter.
+  eq isDoneV2((attrs, ircTimeline, stopTime: Ts),T) = T >= Ts [owise] .
      
 ---------------- decrementing counters
  op decrModelSteps : AttributeSet -> AttributeSet .

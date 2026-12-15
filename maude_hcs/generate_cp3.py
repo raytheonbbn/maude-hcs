@@ -274,14 +274,40 @@ NET_TO_DNS_NAME = {
     "server_net":            "servDns",
 }
 
+HCS_CLIENT_PREFIXES = {
+    "webtunnel": "wt",
+    "skyhook": "sky",
+    "obfs4": "obfs",
+    "iodine": "iod",
+    "mastodon": "mas",
+}
+
+
+def iter_hcs_clients(hcs_client_ids):
+    """Yield the IRC nickname and Maude actor prefix in channel order."""
+    for channel, prefix in HCS_CLIENT_PREFIXES.items():
+        for client_id in hcs_client_ids[channel]:
+            yield f"alice_{client_id}", f"{prefix}Cl{client_id}"
+
+
 def get_client_lst(hcs_client_ids):
-    all_clients = []
-    for i in hcs_client_ids["webtunnel"]: all_clients.append(f"wtCl{i}IrcAddr")
-    for i in hcs_client_ids["skyhook"]: all_clients.append(f"skyCl{i}IrcAddr")
-    for i in hcs_client_ids["obfs4"]: all_clients.append(f"obfsCl{i}IrcAddr")
-    for i in hcs_client_ids["iodine"]: all_clients.append(f"iodCl{i}IrcAddr")
-    for i in hcs_client_ids["mastodon"]: all_clients.append(f"masCl{i}IrcAddr")
-    return all_clients
+    return [f"{actor}IrcAddr" for _, actor in iter_hcs_clients(hcs_client_ids)]
+
+
+def emit_irc_inputs(emit, hcs_client_ids, conversation_duration):
+    """Build the CP3 chat schedule before any network events execute."""
+    # Lexical nickname order breaks ties and assigns each client a random stream.
+    clients_by_nickname = sorted(iter_hcs_clients(hcs_client_ids))
+    emit("  op ircDuration : -> Float .")
+    emit(f"  eq ircDuration = {conversation_duration:.1f} .")
+    emit("  op ircInputs : Nat -> IrcConversation .")
+    emit("  eq ircInputs(j) =")
+    emit("    if hcsDelay > slimit then conversation(ircServer, noFeeds) else")
+    for client_order, (_, actor) in enumerate(clients_by_nickname, 1):
+        emit(f"    addIrcUser({actor}Um, {client_order}, j, ircDuration,")
+    emit("    conversation(ircServer, noFeeds)" + ")" * len(clients_by_nickname) + " fi .")
+    emit("")
+
 
 def get_corp_dns_addr_name(net):
     return NET_TO_DNS_NAME[net] + "Addr"
@@ -343,14 +369,7 @@ def gen_addresses_file(hcs_nodes, tgen_instances, net_id_map, scenario_name, not
     L("  ops advAddr transportAddr : -> Address .")
     L("")
 
-    hcs_client_ids = {
-        "webtunnel" : [],
-        "skyhook" : [],
-        "obfs4" : [],
-        "iodine" : [],
-        "mastodon" : []
-    }
-
+    hcs_client_ids = {channel: [] for channel in HCS_CLIENT_PREFIXES}
     global_client_id = 1
     
     for channel, net_name, qty, profs in hcs_nodes:
@@ -628,7 +647,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L(f"sload {GLOBALS.LIB_DIR}/irc/irc_prob-v2")
     L(f"sload {GLOBALS.LIB_DIR}/irc/ircMonitor")
     L(f"sload {GLOBALS.LIB_DIR}/irc/irc-byteseq-interface")
-    L(f"sload {GLOBALS.LIB_DIR}/common/maude/irc-action-actor-v2.maude")
+    L(f"sload {GLOBALS.LIB_DIR}/common/maude/irc-timeline.maude")
     L(f"sload {GLOBALS.LIB_DIR}/irc/common/irc_name")
     L(f"sload {GLOBALS.LIB_DIR}/irc/common/_aux")
     L(f"sload {GLOBALS.LIB_DIR}/irc/common/app_chat")
@@ -769,7 +788,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
         L(f"  inc SKYHOOK-{sky_server.upper().replace('_', '-')}-MAMODEL .")
 
     L("  pr IRC-V2 .")
-    L("  pr IRC-USER-ACTION-ACTOR-V2 .")
+    L("  pr CP3-IRC-TIMELINE .")
     L("  pr IRC-BYTESEQ-INTERFACE .")
     L("  pr CONTENT-MANAGER-SIMPLE-BI .")
     L("  inc ENC-DEC .")
@@ -1542,6 +1561,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
 
     L("  --- Initial State Configuration")
     L("  ---------------------------------------------------")
+    emit_irc_inputs(L, hcs_client_ids, duration - hcs_delay)
     L("  op initState : Nat -> Config .")
     L("  eq initState(j) =")    
     L("")
@@ -1550,7 +1570,7 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
         L("    baseLineAct")
         L("")
     L("    --- Core Infrastructure")
-    L("    ircServer s3SrvAct masSrvAct")
+    L("    startIrc(hcsDelay, ircInputs(j)) s3SrvAct masSrvAct")
     L("    mkIrcMonitor(ircMonitorAddr)")
     L("    servDns servNetCl")
     L("    advActor")
@@ -1559,33 +1579,33 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L("")
     for i in hcs_client_ids["webtunnel"]:
         L(f"    --- Webtunnel Client {i}")
-        L(f"    wtCl{i}Irc wtCl{i}Um wtCl{i}Client wtCl{i}Proxy")
+        L(f"    wtCl{i}Irc wtCl{i}Client wtCl{i}Proxy")
 
     L("    corpRtDns corpRtNetCl")
     L("")
     for i in hcs_client_ids["skyhook"]:
         L(f"    --- Skyhook Client {i}")
-        L(f"    skyCl{i}Irc skyCl{i}Um skyCl{i}UmacAct skyCl{i}CmacAct skyCl{i}PuaAct skyCl{i}SdkacAct")
+        L(f"    skyCl{i}Irc skyCl{i}UmacAct skyCl{i}CmacAct skyCl{i}PuaAct skyCl{i}SdkacAct")
         L(f"    skyCl{i}UmasAct skyCl{i}CmasAct skyCl{i}AhaAct skyCl{i}SdkasAct")
 
     L("    corpSkyDns corpSkyNetCl")
     L("")
     for i in hcs_client_ids["obfs4"]:
         L(f"    --- OBFS4 Client {i}")
-        L(f"    obfsCl{i}Irc obfsCl{i}Um obfsCl{i}Cl obfsCl{i}Srv")
+        L(f"    obfsCl{i}Irc obfsCl{i}Cl obfsCl{i}Srv")
 
     L("    corpObfsDns corpObfsNetCl")
     L("")
     for i in hcs_client_ids["iodine"]:
         L(f"    --- Iodine Client {i}")
-        L(f"    iodCl{i}Irc iodCl{i}Um")
+        L(f"    iodCl{i}Irc")
         L(f"    iodCl{i}SendApp iodCl{i}RcvApp iodCl{i}Cl iodCl{i}Srv")
         L(f"    iodCl{i}SrvNetSrv iodCl{i}SrvNetCl")
     L("    corpIodDns corpIodNetCl")
     L("")
     for i in hcs_client_ids["mastodon"]:
         L(f"    --- Mastodon HCS Client {i}")
-        L(f"    masCl{i}Irc masCl{i}Um")
+        L(f"    masCl{i}Irc")
         L(f"    masCl{i}UmacAct masCl{i}CmacAct masCl{i}McacAct masCl{i}EdacAct")
         L(f"    masCl{i}UmasAct masCl{i}CmasAct masCl{i}McasAct masCl{i}EdasAct")
 
@@ -1606,20 +1626,14 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to skyCl{i}AhaAddr from skyCl{i}AhaAddr : SkyhookStartCmd), 0]"); timer_j += 1
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to skyCl{i}UmacAddr from skyCl{i}UmacAddr : actionR(\"ok\")), 0]"); timer_j += 1
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to skyCl{i}UmasAddr from skyCl{i}UmasAddr : actionR(\"ok\")), 0]"); timer_j += 1
-        L(f"    [hcsDelay + 10.0 + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to skyCl{i}UmAddr from skyCl{i}UmAddr : burstDelayTO), 0]"); timer_j += 1
     for i in hcs_client_ids["webtunnel"]:
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to wtCl{i}ClientAddr from wtCl{i}ClientAddr : WtStartCmd), 0]"); timer_j += 1
-        L(f"    [hcsDelay + 10.0 + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to wtCl{i}UmAddr from wtCl{i}UmAddr : burstDelayTO), 0]"); timer_j += 1
     for i in hcs_client_ids["iodine"]:
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}SendAppAddr : start), 0]"); timer_j += 1
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}RcvAppAddr : start), 0]"); timer_j += 1 
-        L(f"    [hcsDelay + 10.0 + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}UmAddr from iodCl{i}UmAddr : burstDelayTO), 0]"); timer_j += 1   
     for i in hcs_client_ids["mastodon"]:    
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to masCl{i}UmacAddr from masCl{i}UmacAddr : actionR(\"ok\")), 0]"); timer_j += 1
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to masCl{i}UmasAddr from masCl{i}UmasAddr : actionR(\"ok\")), 0]"); timer_j += 1
-        L(f"    [hcsDelay + 10.0 + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to masCl{i}UmAddr from masCl{i}UmAddr : burstDelayTO), 0]"); timer_j += 1    
-    for i in hcs_client_ids["obfs4"]:
-        L(f"    [hcsDelay + 10.0 + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to obfsCl{i}UmAddr from obfsCl{i}UmAddr : burstDelayTO), 0]"); timer_j += 1
     L("")
     
     if not notgens:

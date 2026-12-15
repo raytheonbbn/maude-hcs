@@ -1,0 +1,211 @@
+--- MAUDE_HCS: maude_hcs
+---
+--- Software Markings (UNCLASS)
+--- Maude-HCS Software
+---
+--- Copyright (C) 2025 RTX BBN Technologies Inc. All Rights Reserved
+---
+--- The computer software and computer software documentation are licensed
+--- under the Apache License, Version 2.0 (the "License"); you may not use
+--- this file except in compliance with the License. A copy of the License
+--- is provided in the LICENSE file, but you may obtain a copy of the
+--- License at:  https://www.apache.org/licenses/LICENSE-2.0
+---
+--- The computer software and computer software documentation are based
+--- upon work supported by the Defense Advanced Research Projects Agency (DARPA)
+--- under Agreement No. HR00l 12590083.
+---
+--- This document does not contain technology or technical data controlled under
+--- either the U.S. International Traffic in Arms Regulations or the U.S. Export
+--- Administration Regulations.
+---
+--- DISTRIBUTION STATEMENT A: Approved for public release; distribution is
+--- unlimited.
+---
+--- Notice: Markings. Any reproduction of this computer software, computer
+--- software documentation, or portions thereof must also reproduce the markings
+--- contained herein. Refer to the provided NOTICE file.
+---
+--- MAUDE_HCS: end
+
+sload irc-action-actor-v2
+
+--- CP3's timeline builder runs the Markov model before the IRC clients
+--- start. Use the same UM-V2 transitions, but drive the waits and actions
+--- locally. The resulting input times are independent of network events.
+mod CP3-IRC-TIMELINE is
+  inc IRC-USER-ACTION-ACTOR-V2 .
+
+  vars Key ModelName Room OtherRoom : String .
+  vars Index MinValue MaxValue RoomNumber MessageBytes OtherBytes : Nat .
+  vars Offset OtherOffset Delay Duration Start Now : Float .
+  vars Lower Upper Mean StdDev : JV .
+  vars Options Action JoinedRooms : Map{String,JV} .
+  var Rooms : Map{Nat,String} .
+  vars User Client OtherClient ServerAddr ServerIface : Address .
+  vars UserAttrs ServerAttrs : AttributeSet .
+  var Timeout : UMV2Timeout .
+
+  --- The testbed accepts both integer and floating-point JSON bounds.
+  --- Its integer parameters truncate fractional parts.
+  op ircFloat : JV -> Float .
+  eq ircFloat(jn(Index)) = float(Index) .
+  eq ircFloat(jf(Offset)) = Offset .
+  eq ircFloat(nullJV) = 0.0 .
+  op ircInt : JV -> Nat .
+  eq ircInt(Value:JV) = floor(rat(max(0.0, ircFloat(Value:JV)))) .
+
+  --- Match round(timestamp, 2) at CSV emission. Handle exact ties by
+  --- rounding to even and keep the unrounded clock between rows.
+  var Centiseconds : Rat .
+  var Whole : Nat .
+  op ircSeconds : Float -> Float .
+  ceq ircSeconds(Offset) =
+    float(if Centiseconds > Whole + 1/2 or
+              (Centiseconds == Whole + 1/2 and Whole rem 2 == 1)
+          then s Whole else Whole fi) / 100.0
+    if Centiseconds := 100 * rat(Offset)
+    /\ Whole := floor(Centiseconds) .
+
+  --- CP3 uses randint(int(min), int(max)) for uniform, including both
+  --- endpoints. Only uniform_float samples a continuous interval.
+  ceq realizeParam(Key, jo(("random" |-> js("uniform"), "min" |-> Lower,
+                           "max" |-> Upper, Options)), Index, ircTimelineSampler)
+    = {Key |-> jf(float(MinValue + sampleUniWithIntX(Index, sd(MaxValue,MinValue) + 1))), s Index}
+    if MinValue := ircInt(Lower) /\ MaxValue := ircInt(Upper) /\ MinValue <= MaxValue .
+  eq realizeParam(Key, jo(("random" |-> js("uniform_float"), "min" |-> Lower,
+                          "max" |-> Upper, Options)), Index, ircTimelineSampler)
+    = {Key |-> jf(genRandomX(Index, ircFloat(Lower), ircFloat(Upper))), s Index} .
+  eq realizeParam(Key, jo(("random" |-> js("gaussian"), "mean" |-> Mean,
+                          "std" |-> StdDev, Options)), Index, ircTimelineSampler)
+    = {Key |-> jf(ircSeconds(max(
+        (if $hasMapping(Options,"floor") then ircFloat(Options["floor"]) else 0.0 fi),
+        sampleNormalWithMeanSdX(ircFloat(Mean), ircFloat(StdDev), Index)))), s Index} .
+
+  --- Interpret the UM-V2 events on the user's own clock. Both automatic
+  --- waits consume a step, including a zero wait.
+  sort IrcRows .
+  op noRows : -> IrcRows [ctor] .
+  op row : Float String Nat IrcRows -> IrcRows [ctor frozen] .
+  vars Rows OtherRows : IrcRows .
+  op ircRows : AttributeSetMsgsNat Address Float Float -> IrcRows .
+  op advanceIrc : AttributeSet Address UMV2Timeout Nat Float Float -> IrcRows .
+  eq advanceIrc(UserAttrs, User, Timeout, Index, Offset, Duration) =
+    if ircSeconds(Offset) > Duration or isDoneV2(UserAttrs, Offset) then noRows
+    else ircRows(resumeWaitV2(UserAttrs, User, Timeout, Offset, Index), User, Offset, Duration) fi .
+  eq ircRows({UserAttrs, [Delay, (to User from User : Timeout), 0], Index}, User, Offset, Duration)
+    = advanceIrc(decrModelSteps(UserAttrs), User, Timeout, Index, Offset + Delay, Duration) .
+  eq ircRows({UserAttrs, null, Index}, User, Offset, Duration) = noRows .
+  eq ircRows({UserAttrs, [0.0, (to Client from User : actionQ(Action)), 0], Index}, User, Offset, Duration)
+    = if isDoneV2(UserAttrs, Offset) then noRows
+      else ircAction(getType(Action), Action, UserAttrs, User, Index, Offset, Duration) fi .
+
+  op ircAction : String Map{String,JV} AttributeSet Address Nat Float Float -> IrcRows .
+  op afterIrcAction : AttributeSet Address Nat Float Float -> IrcRows .
+  eq afterIrcAction(UserAttrs, User, Index, Offset, Duration) =
+    if ircSeconds(Offset) > Duration then noRows
+    else ircRows(rcvActRv2(UserAttrs, User, Offset, Index), User, Offset, Duration) fi .
+  eq ircAction("set_room_numbers", Action, UserAttrs, User, Index, Offset, Duration)
+    = afterIrcAction(setRoomMap(UserAttrs, strJn2natStr(getJOmap(Action["rooms"]))),
+                     User, Index, Offset, Duration) .
+  ceq ircAction("select_room", Action, (UserAttrs, nextRoom: Room, roomMap: Rooms),
+                User, Index, Offset, Duration)
+    = afterIrcAction((UserAttrs, roomMap: Rooms,
+                      nextRoom: (if $hasMapping(Rooms,RoomNumber) then Rooms[RoomNumber] else "" fi)),
+                     User, Index, Offset, Duration)
+    if RoomNumber := ircInt(Action["choice"]) .
+  eq ircAction("wait", Action, UserAttrs, User, Index, Offset, Duration)
+    = afterIrcAction(UserAttrs, User, Index, Offset + ircFloat(Action["sleep"]), Duration) .
+  eq ircAction("noop", Action, UserAttrs, User, Index, Offset, Duration)
+    = afterIrcAction(UserAttrs, User, Index, Offset, Duration) .
+  eq ircAction("roommsg", Action, (UserAttrs, nextRoom: Room), User, Index, Offset, Duration)
+    = if Room == "" then afterIrcAction((UserAttrs, nextRoom: Room), User, Index, Offset, Duration)
+      else row(ircSeconds(Offset), Room, ircInt(Action["message_length_bytes"]),
+               afterIrcAction((UserAttrs, nextRoom: Room), User, Index, Offset, Duration)) fi .
+
+  --- Keep one pending row per client. Sorting by offset and nickname
+  --- order preserves simultaneous sends independently of timer insertion.
+  sort IrcFeeds .
+  op noFeeds : -> IrcFeeds [ctor] .
+  op feed : Nat Address IrcRows IrcFeeds -> IrcFeeds [ctor frozen] .
+  op insertFeed : Nat Address IrcRows IrcFeeds -> IrcFeeds .
+  var Feeds : IrcFeeds .
+  vars Order OtherOrder : Nat .
+  eq insertFeed(Order, Client, noRows, Feeds) = Feeds .
+  eq insertFeed(Order, Client, row(Offset,Room,MessageBytes,Rows), noFeeds) =
+    feed(Order, Client, row(Offset,Room,MessageBytes,Rows), noFeeds) .
+  ceq insertFeed(Order, Client, Rows, feed(OtherOrder, OtherClient, OtherRows, Feeds)) =
+    if Offset < OtherOffset or (Offset == OtherOffset and Order < OtherOrder)
+    then feed(Order, Client, Rows, feed(OtherOrder, OtherClient, OtherRows, Feeds))
+    else feed(OtherOrder, OtherClient, OtherRows, insertFeed(Order, Client, Rows, Feeds)) fi
+    if row(Offset, Room, MessageBytes, Tail:IrcRows) := Rows
+    /\ row(OtherOffset, OtherRoom, OtherBytes, OtherTail:IrcRows) := OtherRows .
+
+  --- Register the rooms from each client's CSV header before the first
+  --- send, including when the first message has an offset of zero.
+  op joinIrcRooms : AttributeSet Address Address IrcRows Map{String,JV} -> AttributeSet .
+  eq joinIrcRooms(ServerAttrs, Client, ServerIface, noRows, JoinedRooms) = ServerAttrs .
+  eq joinIrcRooms(ServerAttrs, Client, ServerIface, row(Offset,Room,MessageBytes,Rows), JoinedRooms) =
+    if $hasMapping(JoinedRooms,Room)
+    then joinIrcRooms(ServerAttrs, Client, ServerIface, Rows, JoinedRooms)
+    else joinIrcRooms(refreshUser(registerIrcUserAddress(
+           registerIrcUser(ServerAttrs, makeIrcChannelName(Room), Client),
+           makeIrcUserName(Client), ServerIface), Client, 0.0),
+         Client, ServerIface, Rows, (JoinedRooms, Room |-> jb(true))) fi .
+
+  sort IrcConversation .
+  op conversation : Actor IrcFeeds -> IrcConversation [ctor] .
+  --- Model timeouts are exclusive. The conversation includes its endpoint.
+  --- A model with neither limit gets the testbed's random step limit.
+  vars StepLimit DefaultSteps : Nat .
+  vars ModelTimeout DefaultTimeout : Float .
+  op timelineUser : AttributeSet Nat -> AttributeSet .
+  ceq timelineUser((UserAttrs, v2mname: ModelName, stopTime: DefaultTimeout, modelSteps: DefaultSteps), Index) =
+    (UserAttrs, v2mname: ModelName, ircTimeline, stopTime: ModelTimeout,
+     (if StepLimit > 0 then modelSteps: StepLimit
+      else if ModelTimeout > 0.0 then noneAS else modelSteps: (10 + sampleUniWithIntX(Index,70)) fi fi))
+    if Options := getPars(ModelName)
+    /\ ModelTimeout := (if $hasMapping(Options,"model_timeout") then ircFloat(Options["model_timeout"]) else 0.0 fi)
+    /\ StepLimit := (if $hasMapping(Options,"model_steps") then ircInt(Options["model_steps"]) else 0 fi) .
+
+  --- Each client owns a block of 2^32 workload indices. Reserve the last
+  --- index for the optional step limit so it cannot shift the first draw.
+  op ircStreamSize : -> Nat .
+  eq ircStreamSize = 4294967296 .
+  var FirstIndex : Nat .
+  var Plan : IrcConversation .
+  op addIrcUser : Actor Nat Nat Float IrcConversation -> IrcConversation .
+  op addIrcRows : Actor Nat IrcRows IrcConversation -> IrcConversation .
+  ceq addIrcUser(< User : UM-V2 | UserAttrs >, Order, Index, Duration, Plan)
+    = addIrcRows(< User : UM-V2 | UserAttrs >, Order,
+        advanceIrc(timelineUser(UserAttrs, sd(FirstIndex + ircStreamSize, 1)),
+                   User, burstDelayTO, FirstIndex, 0.0, Duration), Plan)
+    if FirstIndex := Index + ircStreamSize * Order .
+  ceq addIrcRows(< User : UM-V2 | UserAttrs >, Order, Rows,
+                 conversation(< ServerAddr : IrcServer | ServerAttrs >, Feeds))
+    = conversation(< ServerAddr : IrcServer | joinIrcRooms(ServerAttrs, Client, ServerIface, Rows, empty) >,
+                   insertFeed(Order, Client, Rows, Feeds))
+    if Client := getIrcClientAddr(UserAttrs)
+    /\ ServerIface := getIrcSrvIfaceAddr(UserAttrs) .
+
+  op startIrc : Float IrcConversation -> Config .
+  op nextIrc : Float Float IrcFeeds -> Config .
+  op ircInput : Float String Nat IrcFeeds -> Content [ctor frozen] .
+  var Server : Actor .
+  eq startIrc(Start, conversation(Server, Feeds)) = Server nextIrc(Start, 0.0, Feeds) .
+  eq nextIrc(Start, Now, noFeeds) = null .
+  eq nextIrc(Start, Now, feed(Order, Client, row(Offset,Room,MessageBytes,Rows), Feeds)) =
+    [max(0.0, (Start + Offset) - Now),
+     (to Client : ircInput(Start, Room, MessageBytes, insertFeed(Order, Client, Rows, Feeds))), 0] .
+
+  --- Complete the FIFO write before dispatching a tied input. The regular
+  --- IRC client assigns message IDs and handles delivery.
+  rl [cp3-irc-input] :
+    < Client : IrcClient | UserAttrs, msgSched: nilIMD >
+    {Now, (to Client : ircInput(Start, Room, MessageBytes, Feeds))}
+    =>
+    < Client : IrcClient | UserAttrs, msgSched: imd(0.0,Room,MessageBytes) >
+    {Now, (to Client from Client : SendScheduledChat)}
+    nextIrc(Start, Now, Feeds) .
+endm
+eof

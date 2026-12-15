@@ -151,7 +151,14 @@ eq getType(mj) = "" [owise] .
 op realizeParams : JV Nat -> JObjNat .
 eq realizeParams(jo(mj),j)  = realizeParams(mj,j) .
 
+--- Share map traversal and random-counter advancement across samplers.
+--- A model can specialize individual distributions and inherit the rest.
+sort ParamSampler .
+op defaultSampler : -> ParamSampler [ctor] .
+var sampler : ParamSampler .
 op realizeParams : Map{String,JV} Nat -> JObjNat .
+op realizeParams : Map{String,JV} Nat ParamSampler -> JObjNat .
+op realizeParam : String JV Nat ParamSampler -> JObjNat .
 op realizeParam : String JV  Nat -> JObjNat .
 --- Given a parameter name (eg sleep) and its random type (uniform)
 ---  and its parameters (mean std) and the counter, return the 
@@ -166,13 +173,13 @@ eq getSleep((mj,("sleep" |-> jf(fl)) ) ) = fl .
 eq getSleep(mj) = 0.0 [owise] .
 
 
-ceq realizeParams(((str |-> jv),mj),j) = {(mj0,mj1),j2}
-if {mj0,j1} := realizeParam(str,jv,j)
-/\ {mj1,j2} := realizeParams(mj,j1)
-.     
+eq realizeParams(mj,j) = realizeParams(mj,j,defaultSampler) .
+eq realizeParams(empty,j,sampler) = {empty,j} .
+ceq realizeParams(((str |-> jv),mj),j,sampler) = {(mj0,mj1),j2}
+  if {mj0,j1} := realizeParam(str,jv,j,sampler)
+  /\ {mj1,j2} := realizeParams(mj,j1,sampler) .
 
-eq realizeParams(empty,j) = {empty,j} .
-
+eq realizeParam(str,jv,j,sampler) = realizeParam(str,jv,j) [owise] .
 eq realizeParam(str,jo((("random" |-> js(str1)) , mj)),j) =
       realizeRand(str,str1,mj,j) .
 eq realizeParam(str,jv,j) = {str |-> jv,j} [owise] .
