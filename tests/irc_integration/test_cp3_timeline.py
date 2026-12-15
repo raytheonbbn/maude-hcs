@@ -18,9 +18,9 @@ HCS_START_SECONDS = 7
 pytestmark = pytest.mark.skipif(not shutil.which("maude"), reason="Maude CLI required")
 
 
-def generate(tmp_path, duration, model=None):
+def generate(tmp_path, duration, model=None, *, channel="iodine"):
     pytest.importorskip("yaml", reason="CP3 generation requires PyYAML")
-    scenario = CONTEXT / "webtunnel_isolated.yaml"
+    scenario = CONTEXT / f"{channel}_isolated.yaml"
     if model is not None:
         scenario = shutil.copy(scenario, tmp_path)
         (tmp_path / IRC_PROFILE).parent.mkdir()
@@ -49,9 +49,29 @@ def client_sends(tmp_path, seed=1234):
     output = run_maude(tmp_path, "rew initConfig", seed)
     assert "resultConfig:run(" not in output
     # Keep the raw monitor order and precision, including simultaneous sends.
-    rows = re.findall(r"messageTimestamp\(([^,]+),wtCl([12])IrcAddr,wtCl\2ClientAddr,", output)
+    rows = re.findall(r"messageTimestamp\(([^,]+),iodCl([12])IrcAddr,iodCl\2SendAppAddr,", output)
     assert rows, output[:1000]
     return [(float(t) - HCS_START_SECONDS, int(client)) for t, client in rows]
+
+
+def test_cp3_iodine_uses_measured_ack_rate_with_default_timers(tmp_path):
+    generate(tmp_path, 60)
+    output = run_maude(
+        tmp_path,
+        "red modelIodineTcpAcks and (delayedAckProbability == 0.11)"
+        " and (receiveToPingDelay == 0.005) and (initialPingDelay == 0.1)"
+        " and (uploadToPingDelay == 0.020) and (pingInterval == 1.01)",
+    )
+    assert "resultBool:true" in output
+
+
+def test_other_channels_keep_the_shared_dns_defaults(tmp_path):
+    generate(tmp_path, 60, channel="webtunnel")
+    output = run_maude(
+        tmp_path,
+        "red (not modelIodineTcpAcks) and (delayedAckProbability == 0.0)",
+    )
+    assert "resultBool:true" in output
 
 
 def test_timeline_sampling_does_not_change_live_actor_parameters(tmp_path):

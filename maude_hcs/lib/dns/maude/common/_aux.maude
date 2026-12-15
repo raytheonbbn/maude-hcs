@@ -690,51 +690,49 @@ mod IODINE_NODE is
       /\ MIdAddr1 := updateMap(MIdAddr, ID, getFromAddr(F))
     .
 
-  --- Create a ping to send.
-  --- Note: This ping cannot be dependent on a Fragment: a ping does not resend
-  ---       data.
-  ---           Attributes   WClient TxApp   RxApp
+  --- A regular ping carries the current ACK without retransmitting data.
   op sendPing : AttributeSet Address Address Address -> AttributeSetMsgs .
-  ceq sendPing((wattrs, weirdQType: QTYPE), ADDR, AliceAddr, BobAddr) =
+  eq sendPing(wattrs, ADDR, AliceAddr, BobAddr) =
+    sendPing(wattrs, ADDR, AliceAddr, BobAddr, file(0,0)) .
+
+  --- A control-only poll can carry a marker in the echoed question.
+  --- Its reserved (0,0) sequence never enters application reassembly.
+  var pollPayload : ByteSeq .
+  op sendPing : AttributeSet Address Address Address ByteSeq -> AttributeSetMsgs .
+  ceq sendPing((wattrs, weirdQType: QTYPE), ADDR, AliceAddr, BobAddr, pollPayload) =
     {(wattrsNext, weirdQType: QTYPE), (to transport(RESOLVER) from ADDR : QUERY)}
     if RESOLVER := getResolver(wattrs)
       /\ wattrsNext := incrQueryCtr(wattrs)
       /\ ID := getQueryCtr(wattrsNext)
-      /\ NAME := nm(fragment(AliceAddr, BobAddr, file(0,0), 0, 0, getInSeqNo(wattrsNext), getInFragNo(wattrsNext), 0, false, false)) . getWDom(wattrsNext)
+      /\ NAME := nm(fragment(AliceAddr, BobAddr, pollPayload, 0, 0, getInSeqNo(wattrsNext),
+                             getInFragNo(wattrsNext), 0, false, false)) . getWDom(wattrsNext)
       /\ QUERY := query(clientId(ADDR, ID), NAME, QTYPE)
   .
 
-  op isOldFragment : Attribute Fragment -> Bool .
-  --- Old if incoming sequence number equal, incoming fragment equal or less
-  ceq isOldFragment((wattrs, inSeqNo: IN_SEQNO, inFragNo: N), fragment(FROM_ADDR, TO_ADDR, FILE, OUT_SEQNO, OUT_FRAGNO, IN_SEQNO, IN_FRAGNO, FRAG_LEN, LAST_PACKET, LAST_FRAG)) = true 
-  if OUT_FRAGNO <= N .
+  --- Compare the peer's outgoing sequence with our last accepted fragment.
+  --- The ACK fields in the same fragment refer to the opposite direction.
+  op isOldFragment : AttributeSet Fragment -> Bool .
+  eq isOldFragment((wattrs, inSeqNo: IN_SEQNO, inFragNo: IN_FRAGNO), F) =
+    getFragOutSeqNo(F) < IN_SEQNO or
+    (getFragOutSeqNo(F) == IN_SEQNO and getFragOutFragNo(F) <= IN_FRAGNO) .
 
-  --- Old if incoming sequence number is less
-  ceq isOldFragment((wattrs, inSeqNo: N, inFragNo: N2), fragment(FROM_ADDR, TO_ADDR, FILE, OUT_SEQNO, OUT_FRAGNO, IN_SEQNO, IN_FRAGNO, FRAG_LEN, LAST_PACKET, LAST_FRAG)) = true 
-  if OUT_SEQNO < N .
+  --- Both ends accept new data before processing the piggybacked ACK.
+  --- Even a duplicate can acknowledge a fragment in the opposite direction.
+  op processFragment : AttributeSet Fragment -> AttributeSet .
+  ceq processFragment(wattrs, F) =
+    if isAckMatch(wattrsNext, F) then moveFragmentUp(wattrsNext) else wattrsNext fi
+    if (Attrs, fragmentsReceived: FRAGMENT_LIST, lastFragment: LAST_FRAG,
+        inSeqNo: IN_SEQNO, inFragNo: IN_FRAGNO) := wattrs
+    /\ wattrsNext :=
+      (if isOldFragment(wattrs, F) then wattrs
+       else if getFragOutSeqNo(F) > IN_SEQNO then flushFragmentsReceived(wattrs, F)
+       else (Attrs, fragmentsReceived: (FRAGMENT_LIST : F), lastFragment: isLastFragment(F),
+             inSeqNo: IN_SEQNO, inFragNo: getFragOutFragNo(F)) fi fi) .
 
-  eq isOldFragment(wattrs, F) = false
-  [owise]
-  .
-
---- TODO: Is severWResponseTTL the right thing to record for client?
-  --- Extract a response and move to next fragment if is current fragment ACK.
   op extract : AttributeSet Response -> AttributeSet .
-  ceq extract(wattrs, response(ID, NAME, < NAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE)) = wattrsTrans
-    if nm(F) := downstreamdata
-    --- Check if the incoming fragment can be accepted into the pending fragment list, then process the upstream ACK that might be contained in the fragment
-    --- This order was confirmed in client.c.
-      /\ (fragmentsReceived: FRAGMENT_LIST, lastFragment: LAST_FRAG, inSeqNo: IN_SEQNO, inFragNo: IN_FRAGNO, severWResponseTTL: sTTL, fragmentsToSend: FRAGMENT_LIST', Attrs) := wattrs
-      /\ wattrsNext := 
-        (if (getFragOutSeqNo(F) =/= IN_SEQNO) or (getFragOutFragNo(F) <= IN_FRAGNO)
-          then (if getFragOutSeqNo(F) > IN_SEQNO
-                  then flushFragmentsReceived(wattrs, F)
-                  else wattrs
-                fi)
-          else ((fragmentsReceived: (FRAGMENT_LIST : F), lastFragment: isLastFragment(F), inSeqNo: getFragOutSeqNo(F), inFragNo: getFragOutFragNo(F), severWResponseTTL: sTTL, fragmentsToSend: FRAGMENT_LIST'), Attrs)
-          fi)
-      /\ wattrsTrans := (if isAckMatch(wattrsNext, F) then moveFragmentUp(wattrsNext) else wattrsNext fi)
-    .
+  eq extract((wattrs, severWResponseTTL: sTTL),
+             response(ID, NAME, < NAME', QTYPE, sTTL, nm(F) >, AUTH, ADD, RCODE)) =
+    processFragment((wattrs, severWResponseTTL: sTTL), F) .
 
   --------------------------------
   --- [WNameserver] --- Weird/wrapped Nameserver
@@ -816,26 +814,8 @@ mod IODINE_NODE is
 
   --- Consume upstream data and the downstream ACK before selecting response data.
   op processQuery : AttributeSet Config -> AttributeSet .
-  ceq processQuery(wattrs, (to ADDR from ADDR1 : query(ID, NAME, QTYPE))) = wattrsTrans'
-    if  nm(F) . NAME1 := NAME
-    /\ (fragmentsReceived: FRAGMENT_LIST, lastFragment: LAST_FRAG, inSeqNo: IN_SEQNO, inFragNo: IN_FRAGNO, severWResponseTTL: sTTL, fragmentsToSend: FRAGMENT_LIST', numAttempts: NUM_ATTEMPTS, Attrs) := wattrs
-    /\ wattrsTrans :=
-        *** If this is a different seqNo, or a previous Fragment,
-        (if (getFragOutSeqNo(F) =/= IN_SEQNO) or (getFragOutFragNo(F) <= IN_FRAGNO)
-          *** then if the fragment is from a next packet,
-          then (if getFragOutSeqNo(F) > IN_SEQNO
-                  *** then keep only the new fragment, move packet forward.
-                  then flushFragmentsReceived(wattrs, F)
-                  *** else this fragment is a duplicate (ignore).
-                  *** TODO: Do not ignore and send ACK
-                  else wattrs
-                fi)
-          *** Else, this is the new fragment of the current packet, accept (move fragment number forward).
-          *** TODO: This does not handle when the fragment number could be 2 or more past the last one.
-          else ((fragmentsReceived: (FRAGMENT_LIST : F), lastFragment: isLastFragment(F), inSeqNo: getFragOutSeqNo(F), inFragNo: getFragOutFragNo(F), severWResponseTTL: sTTL, fragmentsToSend: FRAGMENT_LIST', numAttempts: NUM_ATTEMPTS), Attrs)
-          fi)
-    /\ wattrsTrans' := (if isAckMatch(wattrsTrans, F) then moveFragmentUp(wattrsTrans) else wattrsTrans fi)
-    .
+  eq processQuery(wattrs, (to ADDR from ADDR1 : query(ID, nm(F) . NAME1, QTYPE))) =
+    processFragment(wattrs, F) .
 
   --- Called after an eligible queued downstream packet has been embedded.
   op buildServerResponse : AttributeSet Config -> AttributeSetMsgs .
@@ -860,52 +840,23 @@ mod IODINE_NODE is
                         inSeqNo: getFragOutSeqNo(F), inFragNo: getFragOutFragNo(F))
     .
   
-  op updateRcvApp : AttributeSet Config -> AttributeSetMsgs .
-  ceq updateRcvApp(wattrs, (to ADDR from ADDR1 : query(ID, NAME, QTYPE))) = {wattrsTrans, msg}
-    ---- server attrs
-    if (fragmentsReceived: FRAGMENT_LIST, lastFragment: LAST_FRAG, inFragNo: IN_FRAGNO, Attrs1) := wattrs
-    --- ---- app attrs
-    --- /\ (rcvd: PACKET_LIST, Attrs2) := Attrs
-    ---- if ready to defragment clean up state else no change
-    /\ wattrsTrans := 
-      (if LAST_FRAG 
-      then (fragmentsReceived: mtfl, lastFragment: false, inFragNo: 0, Attrs1)
-      else wattrs 
-      fi)
-    --- get the fragment
-    /\ nm(F) . NAME1 := NAME
-    ---- defragment and send packet to Bob
-    /\ msg := 
-      (if LAST_FRAG
-      then (to getToAddr(F) from getFromAddr(F) : makePacket(FRAGMENT_LIST))
-      else nullMsg
-      fi)
-      .
+  --- Empty the reassembly buffer on delivery, retaining the last sequence
+  --- and fragment numbers so a retry gets the same ACK without redelivery.
+  op deliverCompletedPacket : AttributeSet Fragment -> AttributeSetMsgs .
+  eq deliverCompletedPacket((wattrs, fragmentsReceived: FRAGMENT_LIST, lastFragment: true), F) =
+    {(wattrs, fragmentsReceived: mtfl, lastFragment: false),
+     (to getToAddr(F) from getFromAddr(F) : makePacket(FRAGMENT_LIST))} .
+  eq deliverCompletedPacket(wattrs, F) = {wattrs, nullMsg} [owise] .
 
-  *** Symmetric behavior to updateRcvApp but for DNS responses from the iodine server to client rather than queries.
-  *** Determines if a full packet can be assembled from received packets. If so, assemble it and prepare the message to send to Alice
+  op updateRcvApp : AttributeSet Config -> AttributeSetMsgs .
+  eq updateRcvApp(wattrs, (to ADDR from ADDR1 : query(ID, nm(F) . NAME1, QTYPE))) =
+    deliverCompletedPacket(wattrs, F) .
+
   op updateRcvAppAlice : AttributeSet Config -> AttributeSetMsgs .
-  ceq updateRcvAppAlice(wattrs, (to ADDR from ADDR1 : response(ID, NAME, < NAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE))) = {wattrsTrans, msg}
-    ---- server attrs
-    if (fragmentsReceived: FRAGMENT_LIST, lastFragment: LAST_FRAG, Attrs1) := wattrs
-    --- ---- app attrs
-    --- /\ (rcvd: PACKET_LIST, Attrs2) := Attrs
-    ---- if ready to defragment clean up state else no change
-    /\ wattrsTrans := 
-      (if LAST_FRAG 
-      then (fragmentsReceived: mtfl, lastFragment: false, Attrs1)
-      else wattrs 
-      fi)
-    --- get the fragment
-    /\ nm(F) := downstreamdata
-    ---- defragment and send packet to Alice
-    /\ msg := 
-      (if LAST_FRAG
-      then (to getToAddr(F) from getFromAddr(F) : makePacket(FRAGMENT_LIST))
-      else nullMsg
-      fi)
-      .
-      
+  eq updateRcvAppAlice(wattrs, (to ADDR from ADDR1 :
+      response(ID, NAME, < NAME', QTYPE, sTTL, nm(F) >, AUTH, ADD, RCODE))) =
+    deliverCompletedPacket(wattrs, F) .
+
 endm
 
 

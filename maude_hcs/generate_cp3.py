@@ -894,7 +894,11 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     L("  eq maxPacketSize              = 1000 .")
     L("  eq maxUpFragmentLen = 71 .")
     L("  eq maxDownFragmentLen = 200 .")
-    logger.warning("TODO: extract and set Iodine packet size and framgment size correctly")
+    if hcs_client_ids["iodine"]:
+        # In the isolated CP3 traces, 1,467 of 13,346 classified uploads
+        # received their inner ACK in a later DNS exchange (10.99%).
+        L("  eq modelIodineTcpAcks = true .")
+        L("  eq delayedAckProbability = 0.11 .")
     
     L("  --- how much to delay the HCS and TGENs")
     L("  ops hcsDelay tgenDelay ksWindowDelay : -> Float .")
@@ -1629,7 +1633,9 @@ def gen_main_file(tgen_instances, networks, loss_profiles, hcs_profiles_by_chann
     for i in hcs_client_ids["webtunnel"]:
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to wtCl{i}ClientAddr from wtCl{i}ClientAddr : WtStartCmd), 0]"); timer_j += 1
     for i in hcs_client_ids["iodine"]:
-        L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}SendAppAddr : start), 0]"); timer_j += 1
+        # SendApp starts ready. A time-zero chat may already be uploading
+        # when this timer fires, so wake the queue without granting another send.
+        L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}SendAppAddr : TryIodineSend), 0]"); timer_j += 1
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to iodCl{i}RcvAppAddr : start), 0]"); timer_j += 1 
     for i in hcs_client_ids["mastodon"]:    
         L(f"    [hcsDelay + genRandomX(j + {timer_j}, 0.0, {start_noise}), (to masCl{i}UmacAddr from masCl{i}UmacAddr : actionR(\"ok\")), 0]"); timer_j += 1

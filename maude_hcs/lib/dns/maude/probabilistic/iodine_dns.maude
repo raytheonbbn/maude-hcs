@@ -54,25 +54,22 @@ mod IODINE_DNS is
   vars confState : Config .
   vars ID ID' : Id .      ---- Nat < Id
   vars NAME NAME' WNAME SNAME SNAME' QNAME : Name .
-  vars downstreamdata : RData .
   vars Q1 Q : Query .
   var QTYPE : RType .
   var  MIA MIA1 : MapIdAddr . 
   vars msgs msgs0 : Config .   ---- MsgConfig
   vars msg msg0 msg1 msgIn msgOut msgOutExt appMsgOut : Msg .
   vars queueSet txComplete maxAttemptsReached : Bool .
-  var isLastFrag : Bool .
+  var holdResponse : Bool .
   var PACKET_LIST PACKETS PACKETS' : PacketList .
-  var FRAGMENT_LIST : FragmentList .
   vars Pkt Pkt' : Packet .
   vars T T' : Float . --- timestamp
   vars FRAGMENT sentFragment : Fragment .
   vars IODINEREADY : Bool .
-  var N N1 : Nat .
+  var N : Nat .
   vars FILE_SIZE MIN_PKT_SIZE MAX_PKT_SIZE PKT_COUNTER PktSize : Nat .
   var FILE : ByteSeq .
   var sTTL : Float .
-  var F : Fragment .
   var shouldSendPing : Bool .
   var PINGS_STARTED : Bool .
   vars IN_SEQNO IN_FRAGNO OUT_SEQNO OUT_FRAGNO P_LEN : Nat .
@@ -83,9 +80,52 @@ mod IODINE_DNS is
   op fileSize : -> Nat .
   op packetSize : -> Nat .
   op maxPacketSize : -> Nat .
-  op pingInterval : -> Float .
-  op initialPingDelay : -> Float .
-  op receiveToPingDelay : -> Float .
+
+  --- A newer query carries the ACK itself and supersedes the pending poll.
+  op pollAfterReply : Address Address Nat ByteSeq -> Content [ctor] .
+  vars uploadAckMatched pollDue : Bool .
+  var queryCounter : Nat .
+  var pollDelay : Float .
+  var pollPayload : ByteSeq .
+  var receivedFragment : Fragment .
+
+  --- Inner ACK exchanges carry no chat bytes. Echo the marker in the
+  --- DNS question so the client can choose the next timer from the reply.
+  ops ackDownload fetchUploadAck : -> ByteSeq [ctor] .
+  eq getSize(ackDownload) = 0 .
+  eq getSize(fetchUploadAck) = 0 .
+  op pollMarker : Name -> ByteSeq .
+  eq pollMarker(nm(fragment(ALICE, BOB, pollPayload, 0, 0, IN_SEQNO, IN_FRAGNO, 0, false, false)) . NAME) =
+    pollPayload .
+  eq pollMarker(NAME) = noBytes [owise] .
+
+  op schedulePoll : Address Fragment Nat Float ByteSeq -> Config .
+  eq schedulePoll(CLIENT, receivedFragment, queryCounter, pollDelay, pollPayload) =
+    [pollDelay, (to CLIENT : pollAfterReply(getToAddr(receivedFragment), getFromAddr(receivedFragment), queryCounter, pollPayload)), 0] .
+
+  --- The final flags indicate an upload ACK and a new downstream delivery.
+  --- A download takes priority, even if the same reply completes an upload.
+  op nextPoll : Address Fragment Nat ByteSeq Bool Bool -> Config .
+  eq nextPoll(CLIENT, receivedFragment, queryCounter, pollPayload, uploadAckMatched, true) =
+    if modelIodineTcpAcks
+    then schedulePoll(CLIENT, receivedFragment, queryCounter, 0.0, ackDownload)
+    else schedulePoll(CLIENT, receivedFragment, queryCounter, receiveToPingDelay, file(0,0)) fi .
+
+  --- An immediate inner ACK rides the final reply. A deferred ACK needs
+  --- an extra poll before the normal receive timer starts.
+  eq nextPoll(CLIENT, receivedFragment, queryCounter, pollPayload, true, false) =
+    if modelIodineTcpAcks
+    then (if sampleBerWithP(delayedAckProbability)
+          then schedulePoll(CLIENT, receivedFragment, queryCounter, uploadToPingDelay, fetchUploadAck)
+          else schedulePoll(CLIENT, receivedFragment, queryCounter, receiveToPingDelay, file(0,0)) fi)
+    else schedulePoll(CLIENT, receivedFragment, queryCounter, uploadToPingDelay, file(0,0)) fi .
+
+  eq nextPoll(CLIENT, receivedFragment, queryCounter, ackDownload, false, false) =
+    schedulePoll(CLIENT, receivedFragment, queryCounter, uploadToPingDelay, file(0,0)) .
+  eq nextPoll(CLIENT, receivedFragment, queryCounter, fetchUploadAck, false, false) =
+    schedulePoll(CLIENT, receivedFragment, queryCounter, receiveToPingDelay, file(0,0)) .
+  eq nextPoll(CLIENT, receivedFragment, queryCounter, pollPayload, false, false) = null [owise] .
+
   --- A local queue wakeup must not be confused with a peer readiness notice.
   op TryIodineSend : -> Content [ctor] .
   
@@ -185,16 +225,14 @@ crl [wnameserver-receive-query-weird]:
   (if queuedMsg == nullMsg then null else
     [sampleUniform(pacingTimeoutDelay, pacingTimeoutDelayMax), (to BOB : pktTimeout(getPkt(queuedMsg))), 0] fi)
   --- Message back to Alice
-  scheduleSend(msgOut, (if isLastFrag then lastFragDelay else 0. fi))
+  scheduleSend(msgOut, (if holdResponse then lastFragDelay else 0. fi))
   --- The message to send to Bob if packet is fully assembled
   (if appMsgOut == nullMsg then null else delayMsgs(appMsgOut,null) fi)
-***   [0., appMsgOut, 0]
   (if msgOutExt == nullMsg then null else delayMsgs(msgOutExt,null) fi)
-***  [0.0, msgOutExt, 0] 
   if isWeird(wattrs, (to ADDR from ADDR1 : query(ID, QNAME, QTYPE)))
   /\ BOB == getToAddr(query(ID, QNAME, QTYPE))
   /\ getToAddr(appAttrs) == ADDR
-  --- First consume the ACK; the current packet may now be complete.
+  --- Process the ACK before selecting the next packet.
   /\ wattrsTrans := processQuery(wattrs, (to ADDR from ADDR1 : query(ID, QNAME, QTYPE)))
   /\ appReady := (if isTxComplete(wattrsTrans)
       then markServerAppReady(appAttrs) else appAttrs fi)
@@ -205,12 +243,12 @@ crl [wnameserver-receive-query-weird]:
       else handleNewPacket(wattrsTrans, getPkt(queuedMsg), maxDownFragmentLenFor(ADDR)) fi)
   --- Construct the response only after the queued packet is available.
   /\ {wattrsTrans', msgOut} := buildServerResponse(wattrs1, (to ADDR from ADDR1 : query(ID, QNAME, QTYPE)))
-  --- step 2.5: Check if this is for the last fragment, delay send
-  /\ isLastFrag := isLastFragment(QNAME)
-  --- step 3
   /\ {wattrs2, appMsgOut} := updateRcvApp(wattrsTrans', (to ADDR from ADDR1 : query(ID, QNAME, QTYPE)))
   --- If transmission is complete, nudge Bob to send another packet
   /\ txComplete := isTxComplete(wattrs2)
+  --- Hold an empty reply to a download ACK until the server timer expires.
+  /\ holdResponse := (if modelIodineTcpAcks then txComplete and pollMarker(QNAME) == ackDownload
+                       else isLastFragment(QNAME) fi)
   /\ msgOutExt := 
     if txComplete
       **** Transmission is complete (and ACKed).
@@ -458,83 +496,71 @@ crl [wnameserver-receive-query-weird]:
     [print "(" T ") iClientEmbedding " ADDR " get pkt " Pkt ", sending fragment out "  msgOut ", setting ackTimeout." ]
     .
 
-  --- Handle a response from the resolver to WClient.
-  --- Extract the ACK information and check this is for the fragment that was
-  --- just sent (seqNo, fragNum match).
-  --- If the packet transmission is incomplete 
-  --- send the next fragment to WNameServer.
+  vars clientState afterReply afterQuery afterDelivery : AttributeSet .
+  var reply : Response .
+  var nextQuery : Msg .
+  var uploadComplete : Bool .
+
+  --- A late reply may still deliver new data. Only a matching ACK can
+  --- advance the upload, arm the next retry, or release the sender.
   crl [iClientExtractFromServer]:
-    < ADDR : WClient | resv: RESOLVER, fragmentsReceived: FRAGMENT_LIST, timeLastRecvd: T', wattrs >
-      {T, (to ADDR from RESOLVER : response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE))}
+    < CLIENT : WClient | resv: RESOLVER, timeLastRecvd: T', clientState >
+    {T, (to CLIENT from RESOLVER : reply)}
     =>
-    < ADDR : WClient | wattrs2 >       
-    --- Schedule a ping 1s later if we didn't send either a ping or a fragment already
-    --- msgOutExt == nullMsg means client has no fragments to send upstream, and is handling a downstream fragment marked as the last one.
-    --- Therefore two scenarios are possible: either we've encountered the last packet or we're receiving a dataless packet. 
-    --- Ping after 5ms if server sent down the last fragment (client.c:1009)
-    --- Otherwise fall back to the select loop to ping (likely client.c:1155)
-****BeginMsgs
-    --- If the server ACKed the last fragment of our packet, ping some time later (iodine defaults to 20ms) (client.c:1053)
-    (if msgOutExt == nullMsg 
-      then delayMsgs((to getFromAddr(response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE)) : start),null)
-      else scheduleSend(msgOutExt, 0.)
-     fi)
-    (if ((msgOutExt == nullMsg) or (txComplete == true))
-        then null 
-        else [ackTimeoutDelay + genRandom(0.0, 0.0001), (to ADDR : ackTimeout(sentFragment)), 0]
-    fi)
-  (if appMsgOut == nullMsg then null else delayMsgs(appMsgOut,null) fi)
-***     [0., appMsgOut, 0] 
-***** endMsgs
-    if wattrsTrans := extract((resv: RESOLVER, fragmentsReceived: FRAGMENT_LIST, timeLastRecvd: T, wattrs), response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE))
-      /\ nm(F) := downstreamdata
-      /\ txComplete := isTxComplete(wattrsTrans)
-      /\ {wattrsNext, msgOutExt} :=
-        if txComplete
-          --- Ping immediately if we have nothing to send but server sends down a non-last fragment (meaning it still has more to send) (client.c:1072)
-          then 
-          (if isEmptyFile(F) 
-              then {wattrsTrans, nullMsg}
-              --- TODO: Check this! The addresses inside the fragment may be wrong. 
-              else (if not isLastFragment(F) then sendPing(wattrsTrans, ADDR, getToAddr(F), getFromAddr(F))
-                    else {wattrsTrans, nullMsg} fi)
-          fi)
-          else sendFragment(wattrsTrans, ADDR)
-        fi
-      /\ sentFragment := grabCurrentFragment(wattrsNext)
-      /\ {wattrs2, appMsgOut} := updateRcvAppAlice(wattrsNext, (to ADDR from RESOLVER : response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE)))
-      [print "(" T ") WClient got response " ID ": sending possible fragment " msgOutExt " following received " downstreamdata "." ] 
+    < CLIENT : WClient | afterDelivery >
+    (if uploadAckMatched and uploadComplete
+     then delayMsgs((to getFromAddr(reply) : start),null) else null fi)
+    (if nextQuery == nullMsg then null else scheduleSend(nextQuery, 0.0) fi)
+    (if uploadAckMatched and not uploadComplete
+     then [ackTimeoutDelay + genRandom(0.0, 0.0001), (to CLIENT : ackTimeout(sentFragment)), 0]
+     else null fi)
+    --- Empty replies to old polls must not start another polling chain.
+    (if uploadComplete and nextQuery == nullMsg and
+        (uploadAckMatched or appMsgOut =/= nullMsg or ID == clientId(CLIENT, queryCounter))
+     then nextPoll(CLIENT, receivedFragment, queryCounter, pollMarker(SNAME),
+                   uploadAckMatched, appMsgOut =/= nullMsg)
+     else null fi)
+    (if appMsgOut == nullMsg then null else delayMsgs(appMsgOut,null) fi)
+    if response(ID, SNAME, < SNAME', QTYPE, sTTL, nm(receivedFragment) >, AUTH, ADD, RCODE) := reply
+    /\ uploadAckMatched := (isSending(clientState) and isAckMatch(clientState, receivedFragment))
+    /\ afterReply := extract((resv: RESOLVER, timeLastRecvd: T, clientState), reply)
+    /\ uploadComplete := isTxComplete(afterReply)
+    /\ {afterQuery, nextQuery} :=
+      (if uploadComplete
+       then (if not isOldFragment(clientState, receivedFragment) and
+                not isEmptyFile(receivedFragment) and not isLastFragment(receivedFragment)
+             then sendPing(afterReply, CLIENT, getToAddr(receivedFragment), getFromAddr(receivedFragment))
+             else {afterReply, nullMsg} fi)
+       else (if uploadAckMatched then sendFragment(afterReply, CLIENT)
+             else {afterReply, nullMsg} fi) fi)
+    /\ sentFragment := grabCurrentFragment(afterQuery)
+    /\ {afterDelivery, appMsgOut} := deliverCompletedPacket(afterQuery, receivedFragment)
+    /\ queryCounter := getQueryCtr(afterDelivery)
+    [print "(" T ") WClient got response " ID ": sending possible fragment " nextQuery " following received " receivedFragment "." ]
     .
 
-  --- Handle a response from the resolver to WClient that is for a past Fragment.
-  --- This handles the case when a response does not match the current fragment.
-  --- Presumably, WClient has already moved forward in its fragments list, and 
-  --- and receives an old response.  It should drop it and do nothing.
-  --- TODO: This would be better handle with an owise, but not sure how to do that.
-  crl [wClientExtractOldResponseFromServer-ignore]:
-    < ADDR : WClient | resv: RESOLVER, wattrs >
-      {T, (to ADDR from RESOLVER : response(ID, SNAME, < SNAME', QTYPE, sTTL, downstreamdata >, AUTH, ADD, RCODE))}
+  crl [clientPollAfterReply]:
+    < ADDR : WClient | wattrs >
+    {T, (to ADDR : pollAfterReply(ALICE, BOB, queryCounter, pollPayload))}
     =>
-    < ADDR : WClient | (resv: RESOLVER, wattrs) > 
-    if nm(FRAGMENT) := downstreamdata
-      /\ not isAckMatch((wattrs, resv: RESOLVER), FRAGMENT)
-      [print "(" T ") WClient got outdated response to query " ID ", dropping it"]
-    .
+    < ADDR : WClient | wattrsNext >
+    (if shouldSendPing then scheduleSend(msgOut, 0.0) else null fi)
+    if shouldSendPing := (getQueryCtr(wattrs) == queryCounter and not isSending(wattrs))
+    /\ {wattrsNext, msgOut} :=
+      (if shouldSendPing then sendPing(wattrs, ADDR, ALICE, BOB, pollPayload)
+       else {wattrs, nullMsg} fi) .
 
-  --- Start a periodic timer to schedule pings, but only schedule this once ever, so we don't have duplicate ping timers
+  --- Start a single periodic poll timer per client.
   rl [clientStartPeriodicPings]:
     < ADDR : WClient | wattrs, pingsStarted: PINGS_STARTED >
     {T, (to ADDR : startPeriodicPings(ALICE, BOB))}
     =>
     < ADDR : WClient | wattrs, pingsStarted: true >
-    --- iodine client.c:110 always starts first ping 1ms later
-    (if not PINGS_STARTED then [0.1, (to ADDR : pingTimeout(ALICE, BOB)), 0] else null fi)
+    (if not PINGS_STARTED then [initialPingDelay, (to ADDR : pingTimeout(ALICE, BOB)), 0] else null fi)
     [ print "(" T ") WClient started periodic pings." ]
   .
 
-  --- Periodic ping timer timeout.
-  --- If it is time to send a ping, send a ping.
-  --- Schedule the next ping timer.
+  --- Activity postpones the next idle poll until the interval expires.
   crl [clientPingTimeout]:
     < ADDR : WClient | wattrs >
     {T, (to ADDR : pingTimeout(ALICE, BOB))}
@@ -542,9 +568,13 @@ crl [wnameserver-receive-query-weird]:
     < ADDR : WClient | wattrsNext >
 
     (if shouldSendPing then scheduleSend(msgOut, 0.) else null fi)
-    (if shouldSendPing then [1.0 + 0.01, (to ADDR : pingTimeout(ALICE, BOB)), 0] else [T' + 1.0 + 0.01 - T, (to ADDR : pingTimeout(ALICE, BOB)), 0] fi)
+    [(if pollDue then pingInterval else T' + pingInterval - T fi),
+     (to ADDR : pingTimeout(ALICE, BOB)), 0]
     if T' := getTimeLastRecvd(wattrs)
-      /\ shouldSendPing := (T' + 1.0 < T)
+      --- The first poll has its own delay. During an upload, the retry
+      --- timer handles loss without a parallel poll.
+      /\ pollDue := (getQueryCtr(wattrs) == 0 or T' + pingInterval <= T)
+      /\ shouldSendPing := (pollDue and not isSending(wattrs))
       /\ {wattrsNext, msgOut} := (if shouldSendPing then sendPing(wattrs, ADDR, ALICE, BOB) else {wattrs, nullMsg} fi)
       [ print "(" T ") Should WClient send ping? " shouldSendPing ", candidate is : " msgOut ]
     .
