@@ -403,7 +403,7 @@ def generate_experiment(
             emitted = 0
             for time, room, payload in inputs:
                 if offset + time <= duration:
-                    events.append(Event(f"{number(start + offset + time)}", f"(to {addr} : PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)}))", True))
+                    events.append(Event(f"{number(start + offset + time)}", f"(to {addr} : PrivMsgReq(makeIrcChannelName({quoted(room)}), makeIrcUserName({addr}), {quoted(payload)}))", noise=False))
                     emitted += 1
             copied_csv = f"workloads/{client.name}.csv"
             workload_files[copied_csv] = csv_path.read_bytes()
@@ -531,7 +531,7 @@ def generate_experiment(
 
     delay_seed = 0
     for event in events:
-        if not event.from_workload:
+        if event.noise:
             event.add_noise(delay_seed)
             delay_seed += 1
 

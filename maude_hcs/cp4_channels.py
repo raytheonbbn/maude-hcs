@@ -47,7 +47,7 @@ _ACTOR_ROLES = {
 class Event:
     time: str
     msg: str
-    from_workload: bool = False
+    noise: bool = field(default=True, kw_only=True)
 
     def __str__(self) -> str:
         return f"[{self.time}, {self.msg}, 0]"
