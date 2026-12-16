@@ -43,6 +43,18 @@ _ACTOR_ROLES = {
     "ServerHttp": "ServerHttpAdapter",
 }
 
+@dataclass
+class Event:
+    time: str
+    msg: str
+    noise: bool = field(default=True, kw_only=True)
+
+    def __str__(self) -> str:
+        return f"[{self.time}, {self.msg}, 0]"
+    
+    def add_noise(self, seed: int):
+        self.time += f" + genRandomX({seed}, 0.0, 0.0001)"
+
 
 @dataclass
 class ChannelEmission:
@@ -56,7 +68,7 @@ class ChannelEmission:
     declarations: list[str] = field(default_factory=list)
     equations: list[str] = field(default_factory=list)
     actors: list[str] = field(default_factory=list)
-    initial_events: list[str] = field(default_factory=list)
+    initial_events: list[Event] = field(default_factory=list)
     source_paths: list[Path] = field(default_factory=list)
     module_names: list[str] = field(default_factory=list)
     # Only the on-wire actors belong here; adapters/UMs are local operations.
@@ -86,9 +98,9 @@ class ChannelEmission:
         self.module_names.extend(modules)
 
     def start(self, address: str, content: str, *, sender: bool = True,
-              time_seconds: float = 0.0) -> None:
+              time_seconds: float = 0.0, noise: bool = True) -> None:
         source = f" from {address}" if sender else ""
-        self.initial_events.append(f"[{time_seconds}, (to {address}{source} : {content}), 0]")
+        self.initial_events.append(Event(f"{time_seconds}", f"(to {address}{source} : {content})", noise=noise))
 
 
 def _string(value: Any) -> str:
@@ -238,8 +250,8 @@ def emit_channel(
         )
         # Distinct timestamps preserve startup order in the unordered Config.
         out.start(ah, "SkyhookStartCmd")
-        out.start(client_um, 'actionR("ok")', time_seconds=0.001)
-        out.start(server_um, 'actionR("ok")', time_seconds=0.002)
+        out.start(client_um, 'actionR("ok")', time_seconds=0.001, noise=False)
+        out.start(server_um, 'actionR("ok")', time_seconds=0.002, noise=False)
         out.network_endpoints.update({client_sdk: client_network, server_sdk: server_network})
         out.shared_services.add("s3")
         out.metadata.update(fetch_bucket=fetch_bucket, post_bucket=post_bucket,
