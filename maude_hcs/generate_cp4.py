@@ -308,6 +308,7 @@ def generate_experiment(
     library = ModelLibrary(config, archive)
     workload_files: dict[str, bytes] = {}
     addresses = {"ircMonitorAddr"}
+    irc_client_addresses = set()
     server_addrs = {server: f"ircServer{i}Addr" for i, server in enumerate(config.servers, 1)}
     addresses.update(server_addrs.values())
     sessions: dict[str, list[str]] = {addr: [] for addr in server_addrs.values()}
@@ -386,6 +387,7 @@ def generate_experiment(
     for client in config.clients:
         addr, um = f"ircClient{client.index}Addr", f"ircUser{client.index}Addr"
         addresses.update((addr, um))
+        irc_client_addresses.add(addr)
         endpoints = []
         for ordinal, conn in enumerate(client.connections):
             server = config.servers[conn.server]
@@ -485,7 +487,7 @@ def generate_experiment(
               "  ops " + " ".join(sorted(addresses)) + " : -> Address .", 
               "  op allClientsAddr : -> AddrList .",
               "  eq allClientsAddr = ",
-              "  " + " ; \n  ".join(sorted(addresses)) + " .",
+              "  " + " ; \n  ".join(sorted(irc_client_addresses)) + " .",
               "endm", "",
               "--- Network transport policy.", *policy, "", "mod HCS_TEST is"]
     lines += [f"  inc {module} ." for module in dict.fromkeys(modules)]
