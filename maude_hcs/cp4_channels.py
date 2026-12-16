@@ -85,9 +85,10 @@ class ChannelEmission:
         self.source_paths.append(LIB / path)
         self.module_names.extend(modules)
 
-    def start(self, address: str, content: str, *, sender: bool = True) -> None:
+    def start(self, address: str, content: str, *, sender: bool = True,
+              time_seconds: float = 0.0) -> None:
         source = f" from {address}" if sender else ""
-        self.initial_events.append(f"[0.0, (to {address}{source} : {content}), 0]")
+        self.initial_events.append(f"[{time_seconds}, (to {address}{source} : {content}), 0]")
 
 
 def _string(value: Any) -> str:
@@ -235,9 +236,10 @@ def emit_channel(
             client=dict(actor=client_um_actor, address=client_um, model=client_model, target=left),
             server=dict(actor=server_um_actor, address=server_um, model=server_model, target=right),
         )
+        # Distinct timestamps preserve startup order in the unordered Config.
         out.start(ah, "SkyhookStartCmd")
-        out.start(client_um, 'actionR("ok")')
-        out.start(server_um, 'actionR("ok")')
+        out.start(client_um, 'actionR("ok")', time_seconds=0.001)
+        out.start(server_um, 'actionR("ok")', time_seconds=0.002)
         out.network_endpoints.update({client_sdk: client_network, server_sdk: server_network})
         out.shared_services.add("s3")
         out.metadata.update(fetch_bucket=fetch_bucket, post_bucket=post_bucket,

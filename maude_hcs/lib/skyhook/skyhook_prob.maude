@@ -41,7 +41,6 @@ mod SKYHOOK is
   vars attrs : AttributeSet .
   vars DATA : ByteSeq .
   vars smsgs msgs : Config .
-  var PENDING_STARTUP_COMMANDS : Config .
   vars T : Float .
   vars PUTTABLE_UUIDS FETCHABLE_UUIDS : StringList .
   vars OPEN_OBJECTS : Nat .
@@ -202,47 +201,12 @@ mod SKYHOOK is
 **** policy / access control msgs blasting out all these
 **** messages at once will likely fail
 
-  --- Startup and the first user-model action can arrive in either order. Consume
-  --- early commands so the scheduler can deliver the pending initialization.
-  crl [ah-buffer-fetch-before-start]:
-    < SKYHOOK_AH_ADDR : SkyhookAccountHolder |
-        attrs,
-        puttableUuids:          emptyStringList,
-        pendingStartupCommands: PENDING_STARTUP_COMMANDS >
-    {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookFetchCmd)}
-    =>
-    < SKYHOOK_AH_ADDR : SkyhookAccountHolder |
-        attrs,
-        puttableUuids:          emptyStringList,
-        pendingStartupCommands: (PENDING_STARTUP_COMMANDS
-                                (to SKYHOOK_AH_ADDR from ADDR : SkyhookFetchCmd)) >
-    if getRaceboatAddr(attrs) == ADDR
-    [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " deferred fetch until initialization." ]
-  .
-
-  crl [ah-buffer-post-before-start]:
-    < SKYHOOK_AH_ADDR : SkyhookAccountHolder |
-        attrs,
-        puttableUuids:          emptyStringList,
-        pendingStartupCommands: PENDING_STARTUP_COMMANDS >
-    {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookPostCmd(DATA))}
-    =>
-    < SKYHOOK_AH_ADDR : SkyhookAccountHolder |
-        attrs,
-        puttableUuids:          emptyStringList,
-        pendingStartupCommands: (PENDING_STARTUP_COMMANDS
-                                (to SKYHOOK_AH_ADDR from ADDR : SkyhookPostCmd(DATA))) >
-    if getRaceboatAddr(attrs) == ADDR
-    [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " deferred post until initialization." ]
-  .
-
   crl [ah-handle-start-cmd]:
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
       fetchBucket: FETCH_BUCKET, 
       postBucket: POST_BUCKET, 
-      puttableUuids: emptyStringList,
-      pendingStartupCommands: PENDING_STARTUP_COMMANDS,
+      puttableUuids: emptyStringList, 
       initialFetchObjUuid: INITIAL_FETCH_UUID,
       openObjects: n >
   {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookStartCmd)}
@@ -252,7 +216,6 @@ mod SKYHOOK is
       fetchBucket: FETCH_BUCKET, 
       postBucket: POST_BUCKET, 
       puttableUuids: $prepopulateObjects(sha256(INITIAL_FETCH_UUID), n),
-      pendingStartupCommands: null,
       initialFetchObjUuid: INITIAL_FETCH_UUID,
       openObjects: n >
     smsgs
@@ -270,7 +233,6 @@ mod SKYHOOK is
         S3PutBucketPolicyReq(FETCH_BUCKET, "policy-initializing-puttable"))
     (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR : 
         S3PutBucketPolicyReq(POST_BUCKET, "policy-initializing-gettable"))
-    PENDING_STARTUP_COMMANDS
     /\ {smsgs,j1} := delayMsgsX(j,msgs,null)
   [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " NON-DET initializing link buckets and initial puttable UUID queue." ]
   .
@@ -280,17 +242,17 @@ mod SKYHOOK is
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
       fetchBucket: FETCH_BUCKET, 
-      puttableUuids: (FETCH_UUID :: PUTTABLE_UUIDS) >
+      puttableUuids: PUTTABLE_UUIDS >
   {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookFetchCmd)}
   =>
   rCtr(j1)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
       fetchBucket: FETCH_BUCKET, 
-      puttableUuids: (FETCH_UUID :: PUTTABLE_UUIDS) >
+      puttableUuids: PUTTABLE_UUIDS >
     smsgs
   if getRaceboatAddr(attrs) == ADDR
     /\ msg := (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR 
-            : S3GetObjReq(FETCH_BUCKET, FETCH_UUID))
+            : S3GetObjReq(FETCH_BUCKET, head(PUTTABLE_UUIDS)))
     /\ {smsgs,j1} := delayMsgsX(j,msg,null)
   [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " sending S3GetObjReq to AWS for fetch bucket " FETCH_BUCKET ]
   .
@@ -328,14 +290,12 @@ mod SKYHOOK is
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
       postBucket: POST_BUCKET,
-      puttableUuids: (FETCH_UUID :: PUTTABLE_UUIDS),
       postObjUuid: POST_UUID >
    {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookPostCmd(DATA))}
   =>
   rCtr(j1)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
       postBucket: POST_BUCKET,
-      puttableUuids: (FETCH_UUID :: PUTTABLE_UUIDS),
       postObjUuid: POST_UUID >
     smsgs
   if getRaceboatAddr(attrs) == ADDR
