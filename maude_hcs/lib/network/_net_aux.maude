@@ -92,17 +92,17 @@ mod NETWORK_NODE is
   --- The argument/result comments below identify the required state level even
   --- where the implementation uses a generic variable named attrs.
 
-  vars addr addr0 remoteAddr localAddr ADDR REMOTE_ADDR REMOTE_CHANNEL_ADDR LOCAL_ADDR  RESOLVER_ADDR : Address .
-  vars advAttrs advAttrsLast                                                            : AttributeSet .
-  vars attrs attrs0 attrsLast attrsTrans attrsNext netAttrs netAttrsTrans netAttrsLast  : AttributeSet .
-  vars connxnAttrs connxnAttrsLast connxnAttrsTrans newConnxnAttrs CONNECTION_ATTRS     : AttributeSet .
-  vars flowAttrs flowAttrsLast flowAttrsNext flowAttrsTrans newFlowAttrs                : AttributeSet .
-  vars linkAttrs LINK_ATTRS_0 LINK_ATTRS_1                                              : AttributeSet .
+  vars addr localAddr remoteAddr ADDR LOCAL_ADDR REMOTE_ADDR REMOTE_CHANNEL_ADDR RESOLVER_ADDR : Address .
+  vars advAttrs advAttrsLast                                                          : AttributeSet .
+  vars attrs attrsLast attrsNext attrsTrans netAttrs netAttrsLast netAttrsTrans       : AttributeSet .
+  vars connxnAttrs connxnAttrsLast connxnAttrsTrans newConnxnAttrs CONNECTION_ATTRS   : AttributeSet .
+  vars flowAttrs flowAttrsLast flowAttrsNext flowAttrsTrans newFlowAttrs              : AttributeSet .
+  vars ixpToReceiverAttrs linkAttrs senderToIxpAttrs                                  : AttributeSet .
   vars persist PERSIST CONNECTION_REUSE : Bool .
   vars connxnHandle CONNXN_HANDLE : ConnxnHandle .
   vars CONTENT : Content .
-  vars ackTimerMsgs msgs outMsgs scheduledMsgs MSGS : Config .
-  vars ACK_DELAY NOW : Float .
+  vars ackTimerMsgs msgs outMsgs readyMsgs scheduledMsgs MSGS : Config .
+  vars readyDelay ACK_DELAY NOW : Float .
   vars timeListAtDst timeListAtIxp ackTimeListAtIxp ackTimeListAtSender TIME_LIST : FloatList .
   vars msg msg_src_to_ixp msg_ixp_to_tgt outMsg request transportMsg MSG REQUEST : Msg .
   vars MSG_QUEUE : MsgQueue .
@@ -121,7 +121,9 @@ mod NETWORK_NODE is
  
   --- Message for ACKing a connection, identified by its attributes.
   op TcpAckTimeout          : AttributeSet -> Content [ctor] .
-  op TcpEphTerminateTimeout : ConnxnHandle -> Content [ctor] .
+  --- Wake the forward sender when it can try the next write.
+  op TcpSendReady           : AttributeSet -> Content [ctor] .
+  op TcpEphTerminateTimeout : ConnxnHandle  -> Content [ctor] .
 
   **** Attributes common to all connections.
   op thisAddr:_           : Address -> Attribute [ctor] .
@@ -201,6 +203,16 @@ mod NETWORK_NODE is
       fi)
   .
   eq prepareNewConnxnCount(attrs, PERSIST) = attrs [owise] .
+
+  --- ACKs and send-ready events can both retry the FIFO. An earlier event
+  --- cannot reopen the sender while a later write is still on the wire.
+  op tcpWakeFwd : AttributeSet Float -> AttributeSet .
+  eq tcpWakeFwd(attrs, NOW)
+    = (if tcpReadyDelay(attrs, NOW) == 0.0
+        then setFlowBusy(attrs, false)
+        else attrs
+       fi)
+  .
 
   --- Clean fwdFlow flowBusy.
   ---                   ConnxnAttrs   Returns ConnxnAttrs.
@@ -291,6 +303,18 @@ mod NETWORK_NODE is
   .
   eq generateAckTimerMsg(MSGS, NET:Address, DELAY:Float) = null [owise] .
 
+  --- Schedule a separate send-ready event for a transmitted forward write.
+  op generateSendReadyMsg : Config Address Float -> Config .
+  ceq generateSendReadyMsg([T:Float,
+                            (to REMOTE_ADDR from LOCAL_ADDR : CONTENT :: flowAttrs),
+                            DROP:Nat] MSGS,
+                           addr,
+                           readyDelay)
+    = [readyDelay, (to addr from addr : TcpSendReady(flowAttrs)), 0]
+    if readyDelay > 0.0
+  .
+  eq generateSendReadyMsg(MSGS, addr, readyDelay) = null [owise] .
+
   --- Make a new connection--does not check one exists already.
   --- Update the ephemeral counter if needed.
   --- Caller inserts it with setConnxn(). Does not check if it exists.
@@ -351,13 +375,14 @@ mod NETWORK_NODE is
   --- tcppersist(dst,id) uses the handle for this src/dst/id; tcp(dst) allocates
   --- a new ephemeral handle. Queues data, starts DNS if not ready, or sends
   --- when the forward flow is free. Writes the updated connection into the map.
-  --- Sends on ready persistent connections schedule an ACK timer here.
+  --- Sends on ready persistent connections schedule ACK and send-ready
+  --- events here.
   --- For new connections (persistent or ephemeral), net-dns-resp schedules it.
   --- The persistent branch also schedules an ACK timer for a data send.
   ---                 NetAttrs      AdvAttrs                    -> {(netAttrs, advAttributeSet: advAttrs), msgs, RandInd}
   op handleTcpFwdTx : AttributeSet  AttributeSet  Msg Nat Float -> AttrsAttrsMsgsNat .
   ceq handleTcpFwdTx(attrs, advAttrs, MSG, j, NOW)
-    = {attrsLast, advAttrsLast, outMsgs ackTimerMsgs, jLast}
+    = {attrsLast, advAttrsLast, outMsgs ackTimerMsgs readyMsgs, jLast}
     if (to tcppersist(REMOTE_ADDR, CONNXN_ID) from LOCAL_ADDR : CONTENT) := MSG
       --- Make a connxnHandle so we have a connxn.
       /\ connxnHandle := makeConnxnHandle(REMOTE_ADDR, LOCAL_ADDR, true, CONNXN_ID)
@@ -394,6 +419,9 @@ mod NETWORK_NODE is
                     fi)
       /\ ACK_DELAY := max(0.0, getLastAck(flowAttrsLast) - NOW)
       /\ ackTimerMsgs := generateAckTimerMsg(outMsgs, getThisAddr(attrs), ACK_DELAY)
+      /\ readyMsgs := generateSendReadyMsg(outMsgs,
+                                           getThisAddr(attrs),
+                                           tcpReadyDelay(flowAttrsLast, NOW))
       /\ connxnAttrsLast := initRevState(connxnAttrsTrans, NOW)
       /\ attrsLast := setConnxn(attrs, setFwdFlow(connxnAttrsLast, flowAttrsLast))
     [ print "Handling persist TCP req send, connxn ready? " isReady:Bool " handle " connxnHandle ]
@@ -422,9 +450,10 @@ mod NETWORK_NODE is
   .
 
   --- Sends head of queuedMsgs, preserving the remaining FIFO. Caller selects
-  --- the flow and handles connection readiness and forward busy gating.
+  --- the flow and handles connection readiness. The forward TCP model gates
+  --- sends on an established connection.
   --- Reads LinkData for sender -> IXP-DEFAULT-ADDR -> receiver; passes this
-  --- flow's state to getSegmentDistribution.
+  --- flow's state to the TCP model.
   --- Returns a whole message scheduled at msgDelay(segmentTimes); it does not
   --- emit individual segments, look up a connection, or schedule an ACK timer.
   --- The caller attaches connection identity and stores the updated flow.
@@ -439,9 +468,8 @@ mod NETWORK_NODE is
     if (to REMOTE_ADDR from LOCAL_ADDR : CONTENT) := MSG
       /\ msg_src_to_ixp := (to IXP-DEFAULT-ADDR from LOCAL_ADDR : CONTENT)
       /\ msg_ixp_to_tgt := (to REMOTE_ADDR from IXP-DEFAULT-ADDR : CONTENT)
-      /\ msgSize := getSize(CONTENT)
-      /\ LINK_ATTRS_0 := getLinkData(msg_src_to_ixp)
-      /\ LINK_ATTRS_1 := getLinkData(msg_ixp_to_tgt)
+      /\ senderToIxpAttrs := getLinkData(msg_src_to_ixp)
+      /\ ixpToReceiverAttrs := getLinkData(msg_ixp_to_tgt)
       /\ (timePacketListAtDst: timeListAtDst,
           timePacketListAtIxp: timeListAtIxp,
           timeAckListAtIxp: ackTimeListAtIxp,
@@ -450,15 +478,15 @@ mod NETWORK_NODE is
           nextJ: jTrans)
             := getSegmentDistribution(j,
                                       MSG,
-                                      LINK_ATTRS_0,
-                                      LINK_ATTRS_1,
+                                      senderToIxpAttrs,
+                                      ixpToReceiverAttrs,
                                       flowAttrs,
                                       NOW)
       /\ delay:Float := msgDelay(timeListAtDst)
       /\ msg := (to REMOTE_ADDR from LOCAL_ADDR : CONTENT)
       --- Get data and ACK packet sizes from the corresponding timelines.
       /\ packetSizes(sizeList, ackSizeList)
-          := tcpDeliverySizes(msgSize, timeListAtDst, ackTimeListAtSender)
+          := getTcpPacketSizes(MSG, timeListAtDst, ackTimeListAtSender)
       --- Set forward flowBusy. Reverse flows have no flowBusy attribute.
       /\ flowAttrsLast := (setFlowBusy(flowAttrsTrans, true),
                            queuedMsgs: MSG_QUEUE,
@@ -500,23 +528,24 @@ mod NETWORK_NODE is
     [ print "Handling persist TCP resp send." flowAttrs]
   .
 
-  --- Clear forward flowBusy. If persistent, send the next queued message
-  --- and schedule its ACK timer. The connection stays in the map.
+  --- Clear forward flowBusy when the TCP model is ready. If persistent,
+  --- try the next queued message and schedule its ACK timer. The connection
+  --- stays in the map.
   ---                   NetAttrs      AdvAttrs      Handle        Rand  NOW   -> {NetAttrs, AdvAttrs, Msgs, RandInd}
-  op handleAckTimeout : AttributeSet  AttributeSet  ConnxnHandle  Nat   Float -> AttrsAttrsMsgsNat .
-  ceq handleAckTimeout(attrs, advAttrs, CONNXN_HANDLE, j, NOW)
-    = {attrsLast, advAttrsLast, outMsgs ackTimerMsgs, jLast}
+  op handleTcpSendReady : AttributeSet AttributeSet ConnxnHandle Nat Float
+                          -> AttrsAttrsMsgsNat
+  .
+  ceq handleTcpSendReady(attrs, advAttrs, CONNXN_HANDLE, j, NOW)
+    = {attrsLast, advAttrsLast, outMsgs ackTimerMsgs readyMsgs, jLast}
     if isPersist(CONNXN_HANDLE)
       --- Get the connxn. It needs to exist.
       /\ connxnAttrs := getConnxn(attrs, CONNXN_HANDLE)
-      --- Clear forward flowBusy.
-      /\ connxnAttrsTrans := resetFwdFlowBusy(connxnAttrs)
+      /\ connxnAttrs =/= noneAS
       --- Get the flow / TCP attributes.
-      /\ flowAttrs := getFwdFlow(connxnAttrsTrans)
-      /\ {flowAttrsNext, msgs, jLast} := (if isFlowBusy(flowAttrs)
-                                            then {flowAttrs, null, j}
-                                            else tcpSend(flowAttrs, j, NOW)
-                                          fi)
+      /\ flowAttrs := getFwdFlow(connxnAttrs)
+      --- Clear forward flowBusy when the TCP model permits a wakeup.
+      /\ flowAttrsTrans := tcpWakeFwd(flowAttrs, NOW)
+      /\ {flowAttrsNext, msgs, jLast} := tcpSend(flowAttrsTrans, j, NOW)
       /\ {flowAttrsLast, advAttrsLast, null, 0}
           := writeToAdversary(flowAttrsNext,
                               advAttrs,
@@ -527,7 +556,22 @@ mod NETWORK_NODE is
       /\ outMsgs := insertFlowInfo(CONNXN_HANDLE, msgs)
       /\ ACK_DELAY := max(0.0, getLastAck(flowAttrsLast) - NOW)
       /\ ackTimerMsgs := generateAckTimerMsg(outMsgs, getThisAddr(attrs), ACK_DELAY)
-      /\ attrsLast := setConnxn(attrs, setFwdFlow(connxnAttrsTrans, flowAttrsLast))
+      /\ readyMsgs := generateSendReadyMsg(outMsgs,
+                                           getThisAddr(attrs),
+                                           tcpReadyDelay(flowAttrsLast, NOW))
+      /\ attrsLast := setConnxn(attrs, setFwdFlow(connxnAttrs, flowAttrsLast))
+  .
+
+  eq handleTcpSendReady(attrs, advAttrs, CONNXN_HANDLE, j, NOW)
+    = {attrs, advAttrs, null, j} [owise]
+  .
+
+  op handleAckTimeout : AttributeSet AttributeSet ConnxnHandle Nat Float
+                        -> AttrsAttrsMsgsNat
+  .
+  ceq handleAckTimeout(attrs, advAttrs, CONNXN_HANDLE, j, NOW)
+    = handleTcpSendReady(attrs, advAttrs, CONNXN_HANDLE, j, NOW)
+    if isPersist(CONNXN_HANDLE)
   .
 
   op TCPTERMINATETIMEOUT  : -> Float .

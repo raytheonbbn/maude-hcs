@@ -51,14 +51,14 @@ mod NETWORK_CONNECTION is
   vars netAttrs netAttrsNext netAttrsLast netAttrsTrans : AttributeSet .
   vars logAttrs logAttrsNext                            : AttributeSet .
   vars connxnAttrs connxnAttrsTrans connxnAttrsNext     : AttributeSet .
-  vars smsgs amsgs amsgs0 conf msgs : Config .
+  vars amsgs conf msgs smsgs : Config .
   vars content : Content .
   vars connxnHandle CONNXN_HANDLE : ConnxnHandle .
-  vars T T0 : Float .
+  vars T : Float .
   vars TIME_LIST TIME_LIST_TO_IXP : FloatList .
-  vars ackTimerMsg msg msg0 msg_to_ixp transportMsg msg_src_to_ixp msg_ixp_to_tgt  : Msg .
-  vars j j1 jTrans jNext n ctr : Nat .
-  vars amsg  amsg0 : ActiveMsg .
+  vars ackTimerMsg msg msg_ixp_to_tgt msg_src_to_ixp msg_to_ixp transportMsg : Msg .
+  vars ctr j jNext jTrans n : Nat .
+  vars amsg : ActiveMsg .
   vars dnsResponse : Response .
   vars dmsg : ScheduleMsg .
   
@@ -129,7 +129,24 @@ mod NETWORK_CONNECTION is
     if connxnHandle := makeConnxnHandle(flowAttrs)
       /\ {netAttrsLast, advAttrsLast, smsgs, jNext}
             := handleAckTimeout(netAttrs, advAttrs, connxnHandle, j, T)
-    [ print "(" T ") Net Actor handled TCP ACK, resetting " flowAttrs " not to be busy." ]
+    [ print "(" T ") Net Actor handled TCP ACK for " flowAttrs ", sending " smsgs ]
+  .
+
+  --- The serialization deadline can wake the same forward send queue.
+  crl [net-tcp-send-ready]:
+    rCtr(j)
+    < netAddr : TransportActor | netAttrs >
+    < advAddr : Adversary | advAttrs >
+    {T, (to netAddr from netAddr : TcpSendReady(flowAttrs))}
+  =>
+    rCtr(jNext)
+    < netAddr : TransportActor | netAttrsLast >
+    < advAddr : Adversary | advAttrsLast >
+    smsgs
+    if connxnHandle := makeConnxnHandle(flowAttrs)
+      /\ {netAttrsLast, advAttrsLast, smsgs, jNext}
+          := handleTcpSendReady(netAttrs, advAttrs, connxnHandle, j, T)
+    [ print "(" T ") Net Actor handled TCP send-ready for " flowAttrs ", sending " smsgs ]
   .
 
   --- Handle timout of terminating TCP ephemeral flow.
@@ -167,11 +184,11 @@ mod NETWORK_CONNECTION is
     < netAddr : TransportActor | netAttrs >
     < advAddr : Adversary | advAttrs >
   =>
-    rCtr(j1)
+    rCtr(jNext)
     < netAddr : TransportActor | netAttrsLast >
     < advAddr : Adversary | advAttrsLast >
   smsgs
-    if {netAttrsLast, advAttrsLast, smsgs, j1}
+    if {netAttrsLast, advAttrsLast, smsgs, jNext}
         := handleDnsResponse(netAttrs,
                              advAttrs,
                              (to netAddr from rsvAddr : dnsResponse),
