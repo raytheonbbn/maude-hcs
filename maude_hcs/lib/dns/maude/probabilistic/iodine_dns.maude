@@ -152,10 +152,12 @@ rl [weird-nameserver-response-passthru]:
 op scheduleSend : Msg Float -> ScheduleMsg .
 eq scheduleSend((to udp(TO_ADDR) from FROM_ADDR : CONTENT:Content), T)
   = [T,
+     --- With UDP treatment, the delay will be added by the UDP rule of the
+     --- network actor. Do not add here.
      (to udp(TO_ADDR) from FROM_ADDR : CONTENT:Content),
      dropParamd(to TO_ADDR from FROM_ADDR : CONTENT:Content)]
 .
-eq scheduleSend(msg, T) = [T, msg, 0] [owise] .
+eq scheduleSend(msg, T) = [T + delayParamd(msg), msg, dropParamd(msg)] [owise] .
 
 ----  receivs DNS query with weird name
 ----  the WNS implements its own DNS logic and responds directly
@@ -184,7 +186,6 @@ crl [wnameserver-receive-query-weird]:
   (if queuedMsg == nullMsg then null else
     [sampleUniform(pacingTimeoutDelay, pacingTimeoutDelayMax), (to BOB : pktTimeout(getPkt(queuedMsg))), 0] fi)
   --- Message back to Alice
-  (if isLastFrag then [lastFragDelay + delayParamd(msgOut), msgOut, dropParamd(msgOut)] else [delayParamd(msgOut), msgOut, dropParamd(msgOut)] fi)
   scheduleSend(msgOut, (if isLastFrag then lastFragDelay else 0. fi))
   --- The message to send to Bob if packet is fully assembled
   (if appMsgOut == nullMsg then null else delayMsgs(appMsgOut,null) fi)
