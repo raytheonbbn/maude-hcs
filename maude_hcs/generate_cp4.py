@@ -536,7 +536,7 @@ def generate_experiment(
             delay_seed += 1
 
     lines += ["", "  --- Initial state.",
-              "  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", f"    rCtr(seed:Nat + {max(delay_seed-1, 0)})",
+              "  op initState : Nat -> Config .", "  eq initState(seed:Nat) =", f"    rCtr(seed:Nat + {delay_seed})",
               "    mkIrcMonitor(ircMonitorAddr)"]
     lines += [f"    {actor.name}" for actor in actors]
     for channel in channels:
