@@ -239,8 +239,8 @@ def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[
                           f"eq net{index}{suffix} = (oneWayDelay: {number(delay)}, dropP: 0.0, canDrop: false) ."]
         for addr, attached in endpoints.items():
             if attached == network:
-                links += [f"aaa({addr}, IXP-DEFAULT-ADDR, net{index}Up)",
-                          f"aaa(IXP-DEFAULT-ADDR, {addr}, net{index}Down)"]
+                links += [f"aaa(IXP-DEFAULT-ADDR, {addr}, net{index}Up)",
+                          f"aaa({addr}, IXP-DEFAULT-ADDR, net{index}Down)"]
     for index, channel in enumerate(channels, 1):
         for hop, (left, right, left_net, right_net) in enumerate(channel.network_links):
             for label, src, dst, a, b in (("Up", left, right, left_net, right_net),
