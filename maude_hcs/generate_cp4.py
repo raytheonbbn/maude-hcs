@@ -220,9 +220,13 @@ def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[
     addresses.update(endpoints)
     addresses.update({"transportAddr", "observerAddr", "dnsAddr"})
     policy = ["mod CP4-NETWORK-POLICY is", "  inc TRANSPORT .", "  inc CP4-ADDRESSES .",
-              "  var CP4CONNECTIONID : Nat ."]
+              "  vars CP4CONNECTIONID : Nat ."]
     for addr in endpoints:
         policy.append(f"  eq transport({addr}, CP4CONNECTIONID) = tcppersist({addr}, CP4CONNECTIONID) .")
+    udp_destinations = dict.fromkeys(right for channel in channels
+                                     for _, right, _, _ in channel.network_links)
+    for address in udp_destinations:
+        policy.append(f"  eq transport({address}) = udp({address}) .")
     policy.append("endm")
     equations = []
     links = []
@@ -243,19 +247,23 @@ def _network(config: Cp4Config, channels: list[ChannelEmission], addresses: set[
                           f"aaa({addr}, IXP-DEFAULT-ADDR, net{index}Down)"]
     for index, channel in enumerate(channels, 1):
         for hop, (left, right, left_net, right_net) in enumerate(channel.network_links):
-            for label, src, dst, a, b in (("Up", left, right, left_net, right_net),
-                                         ("Down", right, left, right_net, left_net)):
-                attr = f"dnsLink{index}Hop{hop}{label}"
-                seconds = config.one_way_delay(a, b)
-                # Collapse the testbed's corporate forwarder -> public resolver
-                # -> iodine authority path while retaining both resolver hops.
-                if dns_network and dns_network.name not in (a, b):
-                    seconds += (dns_network.upstream_ms + dns_network.downstream_ms) / 1000
-                delay = number(seconds)
-                equations += [f"op {attr} : -> AttributeSet .",
-                    f'eq {attr} = (delayType: "Constant", delayConst: {delay}, delayMean: {delay}, '
-                    f'delayStd: 0.0, noiseMin: 0.0, noiseMax: 0.00001, oneWayDelay: {delay}, dropP: 0.0, canDrop: false) .']
-                links.append(f"aaa({src}, {dst}, {attr})")
+            # Charge the collapsed resolver transit after the first IXP crossing.
+            resolver_ms = 0.0
+            if dns_network and dns_network.name not in (left_net, right_net):
+                resolver_ms = dns_network.upstream_ms + dns_network.downstream_ms
+            for side, address, network_name in (("Left", left, left_net), ("Right", right, right_net)):
+                network = config.networks[network_name]
+                # The UDP delay sampler looks up aaa(destination, source, attrs).
+                for direction, dst, src, milliseconds in (
+                    ("Up", "IXP-DEFAULT-ADDR", address, network.upstream_ms),
+                    ("Down", address, "IXP-DEFAULT-ADDR", network.downstream_ms + resolver_ms),
+                ):
+                    attr = f"dnsLink{index}Hop{hop}{side}{direction}"
+                    delay = number(milliseconds / 1000)
+                    equations += [f"op {attr} : -> AttributeSet .",
+                        f'eq {attr} = (delayType: "Constant", delayConst: {delay}, delayMean: {delay}, '
+                        f'delayStd: 0.0, noiseMin: 0.0, noiseMax: 0.00001, oneWayDelay: {delay}, dropP: 0.0, canDrop: false) .']
+                    links.append(f"aaa({dst}, {src}, {attr})")
     if links:
         equations.append("eq LinkData =\n    " + "\n    ".join(links) + " .")
     # The analytical transport keeps each connection's original destination.

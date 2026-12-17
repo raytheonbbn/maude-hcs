@@ -108,7 +108,7 @@ mod NETWORK_NODE is
   vars MSG_QUEUE : MsgQueue .
   vars map tcpConnxns tcpConnxnsNext MAP : Map{ConnxnHandle, AttributeSet} .
   vars name NAME : Name .
-  vars count flowId j jLast jTrans msgSize COUNT ID CONNXN_ID : Nat .
+  vars count dropFlag flowId j jLast jTrans msgSize CONNXN_ID COUNT ID : Nat .
   vars sizeList ackSizeList SIZE_LIST : NatList .
   vars response RESPONSE : Response .
   vars query QUERY : Query .
@@ -319,18 +319,22 @@ mod NETWORK_NODE is
   .
 
   --- Save the DNS query in the forward flow and set flowBusy.
-  ---               NetAttrs      FlowAttrs                 Rand-> {flowAttrs, msgs, 0}
+  ---               NetAttrs      FlowAttrs                 Rand-> {flowAttrs, msgs, Rand}
   op doDnsLookup :  AttributeSet  AttributeSet ConnxnHandle Nat -> AttributeSetMsgsNat .
   ceq doDnsLookup(attrs,
                   (flowAttrs, req: ANY:Config, flowBusy: false),
                   CONNXN_HANDLE,
                   j)
-    = {flowAttrsLast, scheduledMsgs, j}
+    = {flowAttrsLast, scheduledMsgs, jLast}
     if query := query(connxnDnsId(getThisAddr(attrs), CONNXN_HANDLE),
                       getDnsName(attrs),
                       a)
       /\ msg := (to getDnsRsv(attrs, getSrcAddr(CONNXN_HANDLE)) from getThisAddr(attrs) : query)
-      /\ scheduledMsgs := [0., msg, 0]
+      /\ {scheduledMsgs, jLast}
+          := (if hasTransport(msg)
+                then {[0., msg, 0], j}
+                else delayMsgsX(j, msg, null)
+              fi)
       /\ flowAttrsLast := (flowAttrs, req: msg, flowBusy: true)
     [ print "Sending DNS Lookup first: " query ]
   .
@@ -370,13 +374,12 @@ mod NETWORK_NODE is
       /\ isReady:Bool := isConnxnReady(connxnAttrsTrans)
       /\ flowAttrs := getFwdFlow(connxnAttrsTrans)
       /\ {flowAttrsNext, msgs, jLast} :=
-          (if isReady:Bool
-            --- Send when the forward flow is free.
-            then (if isFlowBusy(flowAttrs)
-                    then {flowAttrs, null, j}
-                    else tcpSend(flowAttrs, j, NOW)
+          (if isFlowBusy(flowAttrs)
+            then {flowAttrs, null, j}
+            else (if isReady:Bool
+                    then tcpSend(flowAttrs, j, NOW)
+                    else doDnsLookup(attrs, flowAttrs, connxnHandle, j)
                   fi)
-            else doDnsLookup(attrs, flowAttrs, connxnHandle, j)
           fi)
       /\ {flowAttrsLast, advAttrsLast, null, 0}
           := writeToAdversary(flowAttrsNext,
@@ -614,8 +617,9 @@ mod NETWORK_NODE is
                 ADD:List{Record},
                 RCODE:Nat) := RESPONSE
       /\ (connxnAttrs, connxnReady: isReady:Bool) := getConnxn(attrs, connxnHandle)
-      /\ (flowAttrs, flowBusy: true, req: (to RESOLVER_ADDR from LOCAL_ADDR : QUERY))
+      /\ (flowAttrs, flowBusy: true, req: (to storedResolver:Address from LOCAL_ADDR : QUERY))
             := getFwdFlow(connxnAttrs)
+      /\ RESOLVER_ADDR == getNonTransportAddress(storedResolver:Address)
       /\ isMatch(QUERY, RESPONSE)
       /\ {flowAttrsNext, msgs, jLast}
             := tcpSend((flowAttrs, flowBusy: false, req: null), j, NOW)
@@ -642,5 +646,34 @@ mod NETWORK_NODE is
     [print "No query match for response " MSG]
   .
  
+  --- Currently, the Adversary Attributes are untouched. CP4 does not seem to
+  --- track UDP / DNS.
+  ---             AdvAttrs      Out Rand  returns AdvAttrs
+  op handleUdp  : AttributeSet  Msg Nat   -> AttributeSetMsgsNat .
+  eq handleUdp(advAttrs, MSG, j)
+    = {advAttrs, null, j} [owise print "Failed to handle UDP." ]
+  .
+  ceq handleUdp(advAttrs, (to REMOTE_ADDR from LOCAL_ADDR : CONTENT), j)
+    = {advAttrsLast, outMsgs, jLast}
+    if advAttrsLast := advAttrs
+      /\ msg_src_to_ixp := (to IXP-DEFAULT-ADDR from LOCAL_ADDR : CONTENT)
+      /\ msg_ixp_to_tgt := (to REMOTE_ADDR from IXP-DEFAULT-ADDR : CONTENT)
+      /\ delay:Float := delayParamdX(j, msg_src_to_ixp)
+                        + delayParamdX(s j, msg_ixp_to_tgt)
+      /\ localAddr  := (if CONTENT :: Response
+                          then LOCAL_ADDR
+                          else udp(LOCAL_ADDR)
+                        fi)
+      /\ jTrans := s s j
+      --- A drop on either hop prevents delivery.
+      /\ dropFlag := max(dropXParamd(jTrans, msg_src_to_ixp),
+                         dropXParamd(s jTrans, msg_ixp_to_tgt))
+      /\ jLast := s s jTrans
+      /\ outMsgs := [delay:Float,
+                     (to REMOTE_ADDR from localAddr : CONTENT),
+                     dropFlag]
+      --- TODO: Add to adversary.
+  .
+
 endm
 
