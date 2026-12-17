@@ -130,6 +130,7 @@ class Context:
                     tags.append(test["name"])
                 if "tags" in test:
                     tags += test["tags"]
+                tags.append(test["build_cfg"])
 
                 cfg = TestConfig(
                     ctx=self,
