@@ -49,6 +49,9 @@ mod SKYHOOK is
   vars STACK : OpMsgStack .
   vars newUuid FETCH_UUID POST_UUID NEXT_UUID OLD_UUID INITIAL_FETCH_UUID INITIAL_POST_UUID : String .
   vars BUCKET FETCH_BUCKET POST_BUCKET UUID POLICY : String .
+  vars policyState revokedPolicyState updatedPolicyState : SkyhookPolicyState .
+  vars policyResources : StringList .
+  vars policyStatementKey revokedPolicy updatedPolicy : String .
   
   --- Keep the in-flight request at the head until its response arrives.
   crl [ah-operation-next]:
@@ -179,27 +182,55 @@ mod SKYHOOK is
   -----------------------------------
   --- [Skyhook AccountHolder] Rules
   -----------------------------------
-  ops generateDeleteFetchSequence generateDeletePostSequence 
-  --- BUCKET  NewUUID OldUUID Dst     Src  
-    : String  String  String  Address Address -> OpMsgStack .
-  eq generateDeleteFetchSequence(BUCKET, NEXT_UUID, OLD_UUID, TO:Address, SKYHOOK_AH_ADDR)
+  --- Policy permissions have their own ordered state; the protocol's rolling
+  --- queues intentionally use abstract successor IDs and skip the raw seed.
+  op initialSkyhookPolicies : String String String Nat -> SkyhookPolicyState .
+  eq initialSkyhookPolicies(FETCH_BUCKET, POST_BUCKET, INITIAL_FETCH_UUID, n)
+    = populateSkyhookPolicy(
+        addSkyhookPermission(
+          addSkyhookPermission(
+            addSkyhookPermission(
+              addSkyhookPermission(noSkyhookPolicies, FETCH_BUCKET,
+                "private-puttable", "s3:PutObject", "*"),
+              FETCH_BUCKET, "private-gettable", "s3:GetObject", "*"),
+            POST_BUCKET, "private-puttable", "s3:PutObject", "*"),
+          POST_BUCKET, "private-gettable", "s3:GetObject", "*"),
+        FETCH_BUCKET, "public-puttable-" + skyhookPolicySeed(INITIAL_FETCH_UUID),
+        skyhookPolicySeed(INITIAL_FETCH_UUID), INITIAL_FETCH_UUID, n) .
+
+  op populateSkyhookPolicy : SkyhookPolicyState String String String String Nat
+                              -> SkyhookPolicyState .
+  eq populateSkyhookPolicy(policyState, BUCKET, policyStatementKey, UUID,
+                           INITIAL_FETCH_UUID, 0)
+    = addSkyhookPermission(policyState, BUCKET, policyStatementKey,
+                          "s3:PutObject", UUID) .
+  eq populateSkyhookPolicy(policyState, BUCKET, policyStatementKey, UUID,
+                           INITIAL_FETCH_UUID, s n)
+    = populateSkyhookPolicy(
+        addSkyhookPermission(policyState, BUCKET, policyStatementKey,
+                             "s3:PutObject", UUID),
+        BUCKET, policyStatementKey,
+        skyhookPolicyNextUuid(UUID, INITIAL_FETCH_UUID), INITIAL_FETCH_UUID, n) .
+
+  ops generateDeleteFetchSequence generateDeletePostSequence
+    : String String String String String Address Address -> OpMsgStack .
+  eq generateDeleteFetchSequence(BUCKET, NEXT_UUID, OLD_UUID,
+                                 revokedPolicy, updatedPolicy,
+                                 TO:Address, SKYHOOK_AH_ADDR)
     = (to TO:Address from SKYHOOK_AH_ADDR : S3DeleteObjReq(BUCKET, OLD_UUID))
-      ::: (to TO:Address from SKYHOOK_AH_ADDR : S3PutBucketPolicyReq(BUCKET, 
-                                                                     "policy-make-obj-unputtable"))
+      ::: (to TO:Address from SKYHOOK_AH_ADDR
+             : S3PutBucketPolicyReq(BUCKET, revokedPolicy))
       ::: (to TO:Address from SKYHOOK_AH_ADDR : S3DeleteObjReq(BUCKET, NEXT_UUID))
-      ::: (to TO:Address from SKYHOOK_AH_ADDR : S3PutBucketPolicyReq(BUCKET,
-                                                                     "policy-make-obj-puttable-" + NEXT_UUID))
-  .
-  eq generateDeletePostSequence(BUCKET, NEXT_UUID, OLD_UUID, TO:Address, SKYHOOK_AH_ADDR)
+      ::: (to TO:Address from SKYHOOK_AH_ADDR
+             : S3PutBucketPolicyReq(BUCKET, updatedPolicy)) .
+  eq generateDeletePostSequence(BUCKET, NEXT_UUID, OLD_UUID,
+                                revokedPolicy, updatedPolicy,
+                                TO:Address, SKYHOOK_AH_ADDR)
     = (to TO:Address from SKYHOOK_AH_ADDR : S3DeleteObjReq(BUCKET, OLD_UUID))
-      ::: (to TO:Address from SKYHOOK_AH_ADDR : S3PutBucketPolicyReq(BUCKET,
-                                                                     "policy-make-obj-ungettable-" + OLD_UUID))
-      ::: (to TO:Address from SKYHOOK_AH_ADDR : S3PutBucketPolicyReq(BUCKET,
-                                                                     "policy-make-obj-gettable-" + NEXT_UUID))
-  .
-**** NB if the s3 server decides to pay attention to
-**** policy / access control msgs blasting out all these
-**** messages at once will likely fail
+      ::: (to TO:Address from SKYHOOK_AH_ADDR
+             : S3PutBucketPolicyReq(BUCKET, revokedPolicy))
+      ::: (to TO:Address from SKYHOOK_AH_ADDR
+             : S3PutBucketPolicyReq(BUCKET, updatedPolicy)) .
 
   crl [ah-handle-start-cmd]:
   rCtr(j)
@@ -212,14 +243,16 @@ mod SKYHOOK is
   {T, (to SKYHOOK_AH_ADDR from ADDR : SkyhookStartCmd)}
   =>
   rCtr(j1)
-  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
+  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | withSkyhookPolicies(attrs, policyState),
       fetchBucket: FETCH_BUCKET, 
       postBucket: POST_BUCKET, 
       puttableUuids: $prepopulateObjects(sha256(INITIAL_FETCH_UUID), n),
       initialFetchObjUuid: INITIAL_FETCH_UUID,
       openObjects: n >
     smsgs
-  if msgs :=      
+  if policyState := initialSkyhookPolicies(FETCH_BUCKET, POST_BUCKET,
+                                             INITIAL_FETCH_UUID, n)
+    /\ msgs :=
     --- TODO: Place in a stack.
     (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR : 
         S3CreateBucketReq(FETCH_BUCKET, REGION))
@@ -230,9 +263,9 @@ mod SKYHOOK is
     (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR : 
         S3PutPublicAccessBlockReq(POST_BUCKET))
     (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR : 
-        S3PutBucketPolicyReq(FETCH_BUCKET, "policy-initializing-puttable"))
+        S3PutBucketPolicyReq(FETCH_BUCKET, skyhookPolicyJson(policyState, FETCH_BUCKET)))
     (to getAwsAddr(attrs) from SKYHOOK_AH_ADDR : 
-        S3PutBucketPolicyReq(POST_BUCKET, "policy-initializing-gettable"))
+        S3PutBucketPolicyReq(POST_BUCKET, skyhookPolicyJson(policyState, POST_BUCKET)))
     /\ {smsgs,j1} := delayMsgsX(j,msgs,null)
   [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " NON-DET initializing link buckets and initial puttable UUID queue." ]
   .
@@ -260,22 +293,35 @@ mod SKYHOOK is
   crl [ah-handle-incoming-get-res]:
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs,
-                                              fetchBucket: FETCH_BUCKET, 
+                                              fetchBucket: FETCH_BUCKET,
+                                              initialFetchObjUuid: INITIAL_FETCH_UUID,
                                               puttableUuids: (OLD_UUID :: PUTTABLE_UUIDS),
                                               opMsgStack: nilOpMsg >
     {T, (to SKYHOOK_AH_ADDR from AWS_ADDR : S3GetObjRes(FETCH_BUCKET, OLD_UUID, DATA))}
   =>
   rCtr(j1)
-  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs,
+  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | withSkyhookPolicies(attrs, updatedPolicyState),
                                               fetchBucket: FETCH_BUCKET,
+                                              initialFetchObjUuid: INITIAL_FETCH_UUID,
                                               puttableUuids: (PUTTABLE_UUIDS :: newUuid),
                                               opMsgStack: STACK >
     smsgs
   if getAwsAddr(attrs) == AWS_ADDR
     /\ newUuid := sha256(last(OLD_UUID :: PUTTABLE_UUIDS))
+    /\ policyState := getSkyhookPolicies(attrs)
+    /\ policyStatementKey := "public-puttable-" + skyhookPolicySeed(INITIAL_FETCH_UUID)
+    /\ policyResources := skyhookPolicyResources(policyState, FETCH_BUCKET, policyStatementKey)
+    /\ revokedPolicyState := removeSkyhookPermission(policyState, FETCH_BUCKET,
+                                                      policyStatementKey, head(policyResources))
+    /\ updatedPolicyState := addSkyhookPermission(revokedPolicyState, FETCH_BUCKET,
+                                                   policyStatementKey, "s3:PutObject",
+                                                   skyhookPolicyNextUuid(last(policyResources),
+                                                                         INITIAL_FETCH_UUID))
     /\ STACK := generateDeleteFetchSequence(FETCH_BUCKET,
                                             newUuid,
                                             OLD_UUID,
+                                            skyhookPolicyJson(revokedPolicyState, FETCH_BUCKET),
+                                            skyhookPolicyJson(updatedPolicyState, FETCH_BUCKET),
                                             AWS_ADDR,
                                             SKYHOOK_AH_ADDR)
         ::: (to getRaceboatAddr(attrs) from SKYHOOK_AH_ADDR : SkyhookFetchAck(DATA))
@@ -309,6 +355,7 @@ mod SKYHOOK is
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
                                               postBucket: POST_BUCKET,
+                                              initialPostObjUuid: INITIAL_POST_UUID,
                                               postObjUuid: POST_UUID,
                                               fetchableUuids: (OLD_UUID :: FETCHABLE_UUIDS),
                                               openObjects: OPEN_OBJECTS,
@@ -316,8 +363,9 @@ mod SKYHOOK is
     {T, (to SKYHOOK_AH_ADDR from AWS_ADDR : S3PutObjRes(POST_BUCKET, POST_UUID))}
   =>
   rCtr(j1)
-  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs,
+  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | withSkyhookPolicies(attrs, updatedPolicyState),
                                               postBucket: POST_BUCKET,
+                                              initialPostObjUuid: INITIAL_POST_UUID,
                                               postObjUuid: sha256(POST_UUID),
                                               fetchableUuids: (FETCHABLE_UUIDS :: POST_UUID),
                                               openObjects: OPEN_OBJECTS,
@@ -325,9 +373,20 @@ mod SKYHOOK is
     smsgs
   if getAwsAddr(attrs) == AWS_ADDR 
     /\ listLen(OLD_UUID :: FETCHABLE_UUIDS) >= OPEN_OBJECTS
+    /\ policyState := getSkyhookPolicies(attrs)
+    /\ policyStatementKey := "public-gettable-" + skyhookPolicySeed(INITIAL_POST_UUID)
+    /\ policyResources := skyhookPolicyResources(policyState, POST_BUCKET, policyStatementKey)
+    /\ revokedPolicyState := removeSkyhookPermission(policyState, POST_BUCKET,
+                                                      policyStatementKey, head(policyResources))
+    /\ updatedPolicyState := addSkyhookPermission(revokedPolicyState, POST_BUCKET,
+                                                   policyStatementKey, "s3:GetObject",
+                                                   skyhookPolicyObjectUuid(POST_UUID,
+                                                                           INITIAL_POST_UUID))
     /\ STACK := generateDeletePostSequence(POST_BUCKET,
                                             POST_UUID,
                                             OLD_UUID,
+                                            skyhookPolicyJson(revokedPolicyState, POST_BUCKET),
+                                            skyhookPolicyJson(updatedPolicyState, POST_BUCKET),
                                             AWS_ADDR,
                                             SKYHOOK_AH_ADDR)
         ::: (to getRaceboatAddr(attrs) from SKYHOOK_AH_ADDR : SkyhookPostAck)
@@ -340,6 +399,7 @@ mod SKYHOOK is
   rCtr(j)
   < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs,
                                               postBucket: POST_BUCKET,
+                                              initialPostObjUuid: INITIAL_POST_UUID,
                                               postObjUuid: POST_UUID,
                                               fetchableUuids: FETCHABLE_UUIDS,
                                               openObjects: OPEN_OBJECTS,
@@ -347,8 +407,9 @@ mod SKYHOOK is
     {T, (to SKYHOOK_AH_ADDR from AWS_ADDR : S3PutObjRes(POST_BUCKET, POST_UUID))}
   =>
   rCtr(j1)
-  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | attrs, 
-                                              postBucket: POST_BUCKET, 
+  < SKYHOOK_AH_ADDR : SkyhookAccountHolder | withSkyhookPolicies(attrs, updatedPolicyState),
+                                              postBucket: POST_BUCKET,
+                                              initialPostObjUuid: INITIAL_POST_UUID,
                                               postObjUuid: sha256(POST_UUID),
                                               fetchableUuids: (FETCHABLE_UUIDS :: POST_UUID),
                                               openObjects: OPEN_OBJECTS,
@@ -356,13 +417,19 @@ mod SKYHOOK is
     smsgs
   if getAwsAddr(attrs) == AWS_ADDR
     /\ listLen(FETCHABLE_UUIDS) < OPEN_OBJECTS
+    /\ updatedPolicyState := addSkyhookPermission(getSkyhookPolicies(attrs), POST_BUCKET,
+                                                   "public-gettable-" + skyhookPolicySeed(INITIAL_POST_UUID),
+                                                   "s3:GetObject",
+                                                   skyhookPolicyObjectUuid(POST_UUID,
+                                                                           INITIAL_POST_UUID))
+    /\ POLICY := skyhookPolicyJson(updatedPolicyState, POST_BUCKET)
     /\ STACK := (to AWS_ADDR from SKYHOOK_AH_ADDR
                   : S3PutBucketPolicyReq(POST_BUCKET,
-                                         "policy-make-obj-gettable-" + POST_UUID))
+                                         POLICY))
         ::: (to getRaceboatAddr(attrs) from SKYHOOK_AH_ADDR : SkyhookPostAck)
     /\ msgs := (to AWS_ADDR from SKYHOOK_AH_ADDR 
              : S3PutBucketPolicyReq(POST_BUCKET,
-                                    "policy-make-obj-gettable-" + POST_UUID))
+                                    POLICY))
     /\ {smsgs,j1} := delayMsgsX(j,msgs,null)
   [ print "(" T ") Skyhook AccountHolder " SKYHOOK_AH_ADDR " successfully posted " POST_UUID "; Uuid cap not met, appending gettable policy." ]
   .

@@ -232,6 +232,10 @@ def emit_channel(
             raise ValueError("Skyhook directions in the same bucket need distinct initial UUIDs")
         out.equations.append(f"--- Skyhook UUID seeds {_string(fetch_seed)} / {_string(post_seed)} "
                              "are encoded as separate decimal generation namespaces.")
+        out.equations += [
+            f"eq skyhookPolicySeed({_string(fetch_id)}) = {_string(fetch_seed)} .",
+            f"eq skyhookPolicySeed({_string(post_id)}) = {_string(post_seed)} .",
+        ]
         out.add_actor("ClientCm", f"mkCMSimpleBi({left}, {client_app}, {pu})")
         out.add_actor("ServerCm", f"mkCMSimpleBi({right}, {server_app}, {ah})")
         out.add_actor("PublicUser", f"makeSkyhookPU({pu}, {left}, {client_sdk}, "

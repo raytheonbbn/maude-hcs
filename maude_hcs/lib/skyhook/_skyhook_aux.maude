@@ -59,6 +59,146 @@ mod SKYHOOK_AUX is
   op last : StringList ~> String .
   eq last(REST:StringList :: STR:String) = STR:String .
 
+  --- Ordered per-bucket policy snapshots; no authorization evaluation.
+  sort SkyhookPolicyState .
+  op noSkyhookPolicies : -> SkyhookPolicyState [ctor] .
+  op skyhookPolicyStatement : String String String StringList -> SkyhookPolicyState [ctor] .
+  op _policyThen_ : SkyhookPolicyState SkyhookPolicyState -> SkyhookPolicyState
+    [ctor assoc id: noSkyhookPolicies] .
+  op skyhookPolicies:_ : SkyhookPolicyState -> Attribute [ctor] .
+  vars policyState policyRest : SkyhookPolicyState .
+  vars policyBucket policyOtherBucket policySid policyOtherSid : String .
+  vars policyPermission policyOtherPermission policyUuid policyText policyPrefix : String .
+  vars policyInitialId policyLastWire : String .
+  vars policyResources policyRemaining : StringList .
+  var policyAttrs : AttributeSet .
+  vars policyNumber policyWidth : Nat .
+  var policyCharacter : Char .
+
+  op skyhookPolicyContains : StringList String -> Bool .
+  eq skyhookPolicyContains(emptyStringList, policyUuid) = false .
+  eq skyhookPolicyContains(policyText :: policyRemaining, policyUuid)
+    = policyText == policyUuid or skyhookPolicyContains(policyRemaining, policyUuid) .
+  op skyhookPolicyAppend : StringList String -> StringList .
+  eq skyhookPolicyAppend(policyResources, policyUuid)
+    = if skyhookPolicyContains(policyResources, policyUuid)
+      then policyResources else policyResources :: policyUuid fi .
+  op skyhookPolicyRemove : StringList String -> StringList .
+  eq skyhookPolicyRemove(emptyStringList, policyUuid) = emptyStringList .
+  eq skyhookPolicyRemove(policyText :: policyRemaining, policyUuid)
+    = if policyText == policyUuid
+      then skyhookPolicyRemove(policyRemaining, policyUuid)
+      else policyText :: skyhookPolicyRemove(policyRemaining, policyUuid) fi .
+
+  op addSkyhookPermission : SkyhookPolicyState String String String String -> SkyhookPolicyState .
+  eq addSkyhookPermission(noSkyhookPolicies, policyBucket, policySid, policyPermission, policyUuid)
+    = skyhookPolicyStatement(policyBucket, policySid, policyPermission, policyUuid) .
+  eq addSkyhookPermission(
+       skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission, policyResources)
+         policyThen policyRest, policyBucket, policySid, policyPermission, policyUuid)
+    = if policyOtherBucket == policyBucket and policyOtherSid == policySid
+      then skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission,
+                                  skyhookPolicyAppend(policyResources, policyUuid)) policyThen policyRest
+      else skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission, policyResources)
+             policyThen addSkyhookPermission(policyRest, policyBucket, policySid, policyPermission, policyUuid) fi .
+  op removeSkyhookPermission : SkyhookPolicyState String String String -> SkyhookPolicyState .
+  eq removeSkyhookPermission(noSkyhookPolicies, policyBucket, policySid, policyUuid) = noSkyhookPolicies .
+  eq removeSkyhookPermission(
+       skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission, policyResources)
+         policyThen policyRest, policyBucket, policySid, policyUuid)
+    = if policyOtherBucket == policyBucket and policyOtherSid == policySid
+      then skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission,
+                                  skyhookPolicyRemove(policyResources, policyUuid)) policyThen policyRest
+      else skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission, policyResources)
+             policyThen removeSkyhookPermission(policyRest, policyBucket, policySid, policyUuid) fi .
+  op skyhookPolicyResources : SkyhookPolicyState String String -> StringList .
+  eq skyhookPolicyResources(noSkyhookPolicies, policyBucket, policySid) = emptyStringList .
+  eq skyhookPolicyResources(
+       skyhookPolicyStatement(policyOtherBucket, policyOtherSid, policyOtherPermission, policyResources)
+         policyThen policyRest, policyBucket, policySid)
+    = if policyOtherBucket == policyBucket and policyOtherSid == policySid
+      then policyResources else skyhookPolicyResources(policyRest, policyBucket, policySid) fi .
+
+  op getSkyhookPolicies : AttributeSet -> SkyhookPolicyState .
+  eq getSkyhookPolicies((policyAttrs, skyhookPolicies: policyState)) = policyState .
+  eq getSkyhookPolicies(policyAttrs) = noSkyhookPolicies [owise] .
+  op withSkyhookPolicies : AttributeSet SkyhookPolicyState -> AttributeSet .
+  eq withSkyhookPolicies((policyAttrs, skyhookPolicies: policyRest), policyState)
+    = (policyAttrs, skyhookPolicies: policyState) .
+  eq withSkyhookPolicies(policyAttrs, policyState)
+    = (policyAttrs, skyhookPolicies: policyState) [owise] .
+
+  --- Compact JSON escaping follows the captured serializer for ASCII inputs.
+  op skyhookPolicyPad : String Nat -> String .
+  ceq skyhookPolicyPad(policyText, policyWidth)
+    = "0" + skyhookPolicyPad(policyText, sd(policyWidth, 1))
+    if length(policyText) < policyWidth .
+  eq skyhookPolicyPad(policyText, policyWidth) = policyText [owise] .
+  op skyhookPolicyEscapeCode : Nat -> String .
+  eq skyhookPolicyEscapeCode(policyNumber)
+    = if policyNumber == 34 then "\\\""
+      else if policyNumber == 92 then "\\\\"
+      else if policyNumber == 8 then "\\b"
+      else if policyNumber == 9 then "\\t"
+      else if policyNumber == 10 then "\\n"
+      else if policyNumber == 12 then "\\f"
+      else if policyNumber == 13 then "\\r"
+      else if policyNumber < 32 then "\\u" + skyhookPolicyPad(string(policyNumber, 16), 4)
+      else char(policyNumber) fi fi fi fi fi fi fi fi .
+  op skyhookPolicyEscapeHead : String -> String .
+  ceq skyhookPolicyEscapeHead(policyText) = skyhookPolicyEscapeCode(ascii(policyCharacter))
+    if policyCharacter := policyText .
+  op skyhookPolicyEscape : String -> String .
+  eq skyhookPolicyEscape("") = "" .
+  ceq skyhookPolicyEscape(policyText)
+    = skyhookPolicyEscapeHead(substr(policyText, 0, 1))
+      + skyhookPolicyEscape(substr(policyText, 1, length(policyText)))
+    if policyText =/= "" .
+  op skyhookPolicyQuote : String -> String .
+  eq skyhookPolicyQuote(policyText) = "\"" + skyhookPolicyEscape(policyText) + "\"" .
+  op skyhookPolicyResourceJson : StringList String String -> String .
+  eq skyhookPolicyResourceJson(emptyStringList, policyBucket, policyPrefix) = "" .
+  eq skyhookPolicyResourceJson(policyUuid :: policyRemaining, policyBucket, policyPrefix)
+    = policyPrefix + skyhookPolicyQuote("arn:aws:s3:::" + policyBucket + "/" + policyUuid)
+      + skyhookPolicyResourceJson(policyRemaining, policyBucket, ",") .
+  op skyhookPolicyStatementsJson : SkyhookPolicyState String String -> String .
+  eq skyhookPolicyStatementsJson(noSkyhookPolicies, policyBucket, policyPrefix) = "" .
+  eq skyhookPolicyStatementsJson(
+       skyhookPolicyStatement(policyOtherBucket, policySid, policyPermission, policyResources)
+         policyThen policyRest, policyBucket, policyPrefix)
+    = if policyOtherBucket == policyBucket
+      then policyPrefix + "{\"Action\":[" + skyhookPolicyQuote(policyPermission)
+           + "],\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":["
+           + skyhookPolicyResourceJson(policyResources, policyBucket, "")
+           + "],\"Sid\":" + skyhookPolicyQuote(policySid) + "}"
+           + skyhookPolicyStatementsJson(policyRest, policyBucket, ",")
+      else skyhookPolicyStatementsJson(policyRest, policyBucket, policyPrefix) fi .
+  op skyhookPolicyJson : SkyhookPolicyState String -> String .
+  eq skyhookPolicyJson(policyState, policyBucket)
+    = "{\"Id\":\"RacebucketPolicy\",\"Statement\":["
+      + skyhookPolicyStatementsJson(policyState, policyBucket, "")
+      + "],\"Version\":\"2012-10-17\"}" .
+
+  --- Identity counters stay abstract; these functions define only wire labels.
+  op skyhookPolicySeed : String -> String .
+  eq skyhookPolicySeed(policyInitialId) = policyInitialId [owise] .
+  op skyhookPolicyUuid : String -> String .
+  ceq skyhookPolicyUuid(policyUuid) = skyhookPolicyPad(string(policyNumber, 16), 64)
+    if policyNumber := rat(policyUuid, 10) .
+  eq skyhookPolicyUuid(policyUuid) = policyUuid [owise] .
+  op skyhookPolicyObjectUuid : String String -> String .
+  eq skyhookPolicyObjectUuid(policyUuid, policyInitialId)
+    = if policyUuid == policyInitialId then skyhookPolicySeed(policyInitialId)
+      else skyhookPolicyUuid(policyUuid) fi .
+  op skyhookPolicyNextUuid : String String -> String .
+  ceq skyhookPolicyNextUuid(policyLastWire, policyInitialId)
+    = skyhookPolicyUuid(sha256(policyInitialId))
+    if policyLastWire == skyhookPolicySeed(policyInitialId) .
+  ceq skyhookPolicyNextUuid(policyLastWire, policyInitialId)
+    = skyhookPolicyPad(string(policyNumber + 1, 16), 64)
+    if policyLastWire =/= skyhookPolicySeed(policyInitialId)
+    /\ policyNumber := rat(policyLastWire, 16) .
+
   vars fetchBucketName postBucketName BUCKET : String .
   vars fetchUuid initialPostUuid postUuid UUID : String .
   vars POLICY : String .
@@ -143,6 +283,7 @@ mod SKYHOOK_AUX is
         initialPostObjUuid: initialPostUuid,
         openObjects: 1,
         postObjUuid: postUuid,
+        skyhookPolicies: noSkyhookPolicies,
         opMsgStack: nilOpMsg
     >
   .
@@ -173,6 +314,7 @@ mod SKYHOOK_AUX is
         initialPostObjUuid: initialPostUuid:String,
         openObjects: j:Nat,
         postObjUuid: postUuid:String,
+        skyhookPolicies: noSkyhookPolicies,
         opMsgStack: nilOpMsg
     >
   .
