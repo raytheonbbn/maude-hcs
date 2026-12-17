@@ -1,16 +1,16 @@
 #!/bin/bash
 
 set -euo pipefail
-rootdir=/Users/lwest/Documents/pwnd2/playground-maude-hcs
+rootdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 python3 ./scripts/cp3_glue/generate_quatex.py test.quatex
 dumpdir=$(python3 ./scripts/cp3_glue/mk_dump_dir.py dumps/dump)
 # dumpdir=./dumps/dump2026-08-11_13-56-04
 
 maude-hcs scheck \
-    --file $rootdir/maude_hcs/lib/smc/smc_cp3.maude \
-    --test $rootdir/use-cases/challenge-problem-3/cp3_scenarios/scenario1/scenario1.maude \
-    --query $rootdir/test.quatex \
+    --file "$rootdir/maude_hcs/lib/smc/smc_cp3.maude" \
+    --test "$rootdir/use-cases/challenge-problem-3/cp3_scenarios/scenario1/scenario1.maude" \
+    --query "$rootdir/test.quatex" \
     --dump $dumpdir/dump.txt \
     -j 1 -n 1 \
     | tee log.txt
